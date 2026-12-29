@@ -38,12 +38,15 @@ Transferer sends data by displaying a grid of black/white squares (bits) on one 
 - **DATA (N bytes):** The actual payload
 - **CHECKSUM (1 byte):** Sum of all data bytes (mod 256)
 
+The 1-byte length field caps a message at **255 bytes**.
+
 ## Usage
 
 ### Android — Send
 1. Open the Transferer app and tap **Send**
 2. Type a message; the byte count updates as you type
-3. Pick a speed (Slow / Normal / Fast) and optionally enable **Max brightness**
+3. Pick a speed (Slow 300ms / Normal 180ms / Fast 120ms per frame) and
+   optionally enable **Max brightness**
 4. Tap **SEND** — the grid starts blinking on screen
 5. Tap **STOP** to end the transmission early
 
@@ -62,8 +65,9 @@ pip install -r requirements.txt
 python app.py
 ```
 
-- **Sender** tab: enter text, pick the grid size, press Send
-- **Receiver** tab: pick the camera, press Start, then Save the result
+- **Sender** tab: enter text, pick the grid size (2×4 or 3×5) and frame delay
+  (50–500ms), then press **SEND**
+- **Receiver** tab: pick the camera, press **START**, then **Save** the result
 
 ### Windows Receiver (standalone)
 ```bash
@@ -82,6 +86,25 @@ python sender.py
 
 - Enter text and click SEND
 - Point another device's camera at the screen
+
+## Build the Android app
+
+With Android Studio: open the `android/` folder and run `app`.
+
+From a terminal (requires a JDK 17+ and the Android SDK):
+
+```bash
+cd android
+./gradlew.bat :app:assembleDebug   # Windows
+./gradlew :app:assembleDebug       # Linux/macOS
+```
+
+The debug APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`.
+Unit tests (pure-JVM, no device needed):
+
+```bash
+./gradlew :app:testDebugUnitTest
+```
 
 ## Requirements
 
