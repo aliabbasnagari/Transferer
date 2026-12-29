@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Transferer</string>
+    <string name="app_title">Transferer - Optical Data Transfer</string>
+    <string name="input_hint">Enter text to send...</string>
+    <string name="send_button">SEND</string>
+    <string name="stop_button">STOP</string>
+    <string name="status_ready">Ready to send</string>
+</resources>
