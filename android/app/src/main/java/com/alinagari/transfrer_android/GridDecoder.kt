@@ -199,7 +199,7 @@ object GridDecoder {
                 (maxBy - minBy + 1) * blockSize
             ).clampTo(width, height)
             if (!isGridLike(region, blocksX, blocksY, blockSize, uniform)) continue
-            if (best == null || region.area > best!!.area) best = region
+            if (best == null || region.area > best.area) best = region
         }
 
         return best
@@ -290,9 +290,7 @@ object GridDecoder {
                 if (uniform[by * blocksX + bx]) flat++
             }
         }
-        if (blocks == 0) return false
-
-        return flat * UNIFORM_BLOCK_DIVISOR >= blocks
+        return blocks != 0 && flat * UNIFORM_BLOCK_DIVISOR >= blocks
     }
 
     private fun matchesExpectedAspect(region: Region): Boolean {

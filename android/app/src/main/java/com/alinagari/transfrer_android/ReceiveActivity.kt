@@ -174,7 +174,7 @@ class ReceiveActivity : AppCompatActivity() {
         provider.unbindAll()
 
         val preview = Preview.Builder().build().apply {
-            setSurfaceProvider(previewView.surfaceProvider)
+            surfaceProvider = previewView.surfaceProvider
         }
 
         val analysis = ImageAnalysis.Builder()
@@ -295,12 +295,12 @@ class ReceiveActivity : AppCompatActivity() {
 
             BitGridReceiver.State.CHECKSUM -> {
                 statusText.setText(R.string.receive_status_verifying)
-                progressBar.setIndeterminate(true)
+                progressBar.isIndeterminate = true
                 metaText.text = metaLine(snapshot)
             }
 
             BitGridReceiver.State.COMPLETE -> {
-                progressBar.setIndeterminate(false)
+                progressBar.isIndeterminate = false
                 progressBar.progress = 100
                 receivedText.text = String(snapshot.data, Charsets.UTF_8)
                 statusPanel.visibility = android.view.View.GONE
@@ -308,7 +308,7 @@ class ReceiveActivity : AppCompatActivity() {
             }
 
             BitGridReceiver.State.ERROR -> {
-                progressBar.setIndeterminate(false)
+                progressBar.isIndeterminate = false
                 progressBar.progress = 0
                 statusPanel.visibility = android.view.View.VISIBLE
                 resultPanel.visibility = android.view.View.GONE
@@ -342,7 +342,7 @@ class ReceiveActivity : AppCompatActivity() {
         receiver.reset()
         stabilizer.reset()
         startedAtMs = System.currentTimeMillis()
-        progressBar.setIndeterminate(false)
+        progressBar.isIndeterminate = false
         progressBar.progress = 0
         resultPanel.visibility = android.view.View.GONE
         statusPanel.visibility = android.view.View.VISIBLE
@@ -383,8 +383,8 @@ class ReceiveActivity : AppCompatActivity() {
     private fun copyResult() {
         val text = receivedText.text.toString()
         if (text.isEmpty()) return
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.app_name), text))
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.primaryClip = ClipData.newPlainText(getString(R.string.app_name), text)
         Toast.makeText(this, R.string.copy, Toast.LENGTH_SHORT).show()
     }
 

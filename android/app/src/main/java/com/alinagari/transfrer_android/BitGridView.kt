@@ -71,11 +71,7 @@ class BitGridView @JvmOverloads constructor(
             for (col in 0 until cols) {
                 val bitIndex = row * cols + col
                 val bitPosition = 7 - bitIndex
-                bitGrid[row][col] = if (bitIndex < 8) {
-                    ((byte.toInt() shr bitPosition) and 1) == 1
-                } else {
-                    false
-                }
+                bitGrid[row][col] = bitIndex < 8 && ((byte.toInt() shr bitPosition) and 1) == 1
             }
         }
         invalidate()
