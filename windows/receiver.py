@@ -100,7 +100,7 @@ class BitGridReceiver:
                 gray_cell = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
                 avg_brightness = np.mean(gray_cell)
 
-                bit = 1 if avg_brightness > 127 else 0
+                bit = 0 if avg_brightness > 127 else 1
                 bits.append(bit)
 
         return bits
@@ -136,9 +136,6 @@ class BitGridReceiver:
         if self.state.state == ReceiverState.SYNCING:
             if byte_value == SYNC_BYTE:
                 self.state.sync_count += 1
-                if self.state.sync_count >= SYNC_COUNT:
-                    self.state.state = ReceiverState.RECEIVING
-                    print("Sync complete, starting data reception...")
             elif byte_value == START_DELIMITER:
                 self.state.state = ReceiverState.RECEIVING
                 print("Start delimiter found, receiving data...")

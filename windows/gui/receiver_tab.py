@@ -310,7 +310,7 @@ class ReceiverTab(QWidget):
 
                 gray_cell = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
                 avg = np.mean(gray_cell)
-                bits.append(1 if avg > 127 else 0)
+                bits.append(0 if avg > 127 else 1)
 
         byte_val = 0
         for i, bit in enumerate(bits[:8]):
@@ -327,8 +327,6 @@ class ReceiverTab(QWidget):
         elif self.state == "SYNCING":
             if byte_val == SYNC_BYTE:
                 self.sync_count += 1
-                if self.sync_count >= SYNC_COUNT:
-                    self.state = "RECEIVING"
             elif byte_val == START_DELIMITER:
                 self.state = "RECEIVING"
             else:

@@ -1,8 +1,69 @@
 <resources>
     <string name="app_name">Transferer</string>
-    <string name="app_title">Transferer - Optical Data Transfer</string>
-    <string name="input_hint">Enter text to send...</string>
+    <string name="app_title">Transferer</string>
+    <string name="app_subtitle">Send data through light. No internet, no pairing.</string>
+
+    <!-- Home -->
+    <string name="home_send_title">Send</string>
+    <string name="home_send_subtitle">Blink text on your screen for another camera to read.</string>
+    <string name="home_receive_title">Receive</string>
+    <string name="home_receive_subtitle">Point your camera at a screen to decode its signal.</string>
+    <string name="home_how_it_works">Black square = bit 1 · White square = bit 0</string>
+    <string name="home_footer">Optical data transfer · 2×4 bit grid</string>
+
+    <!-- Common -->
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
+    <string name="copy">Copy</string>
+    <string name="share">Share</string>
+    <string name="done">Done</string>
+
+    <!-- Send -->
+    <string name="send_title">Send</string>
+    <string name="send_message_label">Message</string>
+    <string name="input_hint">Type something to transmit…</string>
+    <string name="send_bytes_count">%1$d bytes</string>
+    <string name="send_speed_label">Speed</string>
+    <string name="send_speed_slow">Slow</string>
+    <string name="send_speed_normal">Normal</string>
+    <string name="send_speed_fast">Fast</string>
+    <string name="send_brightness">Max brightness</string>
     <string name="send_button">SEND</string>
-    <string name="stop_button">STOP</string>
-    <string name="status_ready">Ready to send</string>
+    <string name="send_stop">STOP</string>
+    <string name="send_status_idle">Enter a message and tap Send</string>
+    <string name="send_status_empty">Type a message first</string>
+    <string name="send_status_running">Transmitting… %1$d%%</string>
+    <string name="send_status_done">Sent %1$d bytes</string>
+    <string name="send_status_stopped">Stopped</string>
+    <string name="send_hint_hold">Hold the screen steady — keep the camera 20–50 cm away</string>
+    <string name="send_idle_frame">Idle</string>
+
+    <!-- Receive -->
+    <string name="receive_title">Receive</string>
+    <string name="receive_permission_title">Camera access needed</string>
+    <string name="receive_permission_message">Transferer needs the camera to read the bit grid from another screen.</string>
+    <string name="receive_grant">Allow camera</string>
+    <string name="receive_status_waiting">Looking for a signal…</string>
+    <string name="receive_status_syncing">Syncing… %1$d/%2$d</string>
+    <string name="receive_status_receiving">Receiving… %1$d/%2$d bytes</string>
+    <string name="receive_status_verifying">Verifying checksum…</string>
+    <string name="receive_status_complete">Transfer complete</string>
+    <string name="receive_status_error">Transfer failed</string>
+    <string name="receive_frames">Frames %1$d</string>
+    <string name="receive_torch">Torch</string>
+    <string name="receive_flip_camera">Flip camera</string>
+    <string name="receive_rotate">Rotate grid</string>
+    <string name="receive_manual_area">Select area</string>
+    <string name="receive_auto_area">Auto detect</string>
+    <string name="receive_scan_again">Scan again</string>
+    <string name="receive_result_label">Received message</string>
+    <string name="receive_no_signal_hint">No signal detected. Check that a sender screen is visible and upright.</string>
+    <string name="receive_checksum_error">Checksum mismatch — move closer and try again.</string>
+    <string name="receive_grid_locked">Area locked</string>
+    <string name="receive_drag_hint">Drag on the preview to frame the bit grid</string>
+    <string name="orientation_normal">Upright</string>
+    <string name="orientation_rot90">Rotated 90°</string>
+    <string name="orientation_rot180">Upside down</string>
+    <string name="orientation_rot270">Rotated 270°</string>
 </resources>

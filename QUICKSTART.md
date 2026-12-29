@@ -8,21 +8,35 @@ Transferer is an optical data transfer system that sends data bit-by-bit using c
 
 ```
 transfrer/
-├── android/                 # Android sender app (2x4 grid)
+├── android/                 # Android app (2x4 grid, send + receive)
 │   └── app/src/main/
 │       ├── java/.../
-│       │   ├── MainActivity.kt       # Main activity
-│       │   ├── BitGridView.kt        # Custom grid view
-│       │   └── TransferProtocol.kt   # Encoding logic
+│       │   ├── MainActivity.kt        # Home screen (Send / Receive)
+│       │   ├── SendActivity.kt        # Sender screen
+│       │   ├── ReceiveActivity.kt     # Camera receiver screen
+│       │   ├── BitGridView.kt         # Custom grid view
+│       │   ├── BitGridReceiver.kt     # Receiver state machine
+│       │   ├── GridDecoder.kt         # Bit grid sampling/decoding
+│       │   ├── LumaFrameExtractor.kt  # Camera frame -> grayscale
+│       │   ├── ByteStabilizer.kt      # Repeated-byte smoothing
+│       │   ├── DetectionOverlayView.kt# Grid highlight / manual area
+│       │   └── TransferProtocol.kt    # Encoding logic
 │       └── res/
-│           ├── layout/activity_main.xml
+│           ├── layout/
+│           │   ├── activity_main.xml
+│           │   ├── activity_send.xml
+│           │   └── activity_receive.xml
 │           └── values/
 │               ├── strings.xml
-│               └── colors.xml
+│               ├── colors.xml
+│               └── themes.xml
 │
 ├── windows/                 # Windows Python apps
-│   ├── receiver.py          # Camera-based receiver
-│   ├── sender.py            # PC sender (3x5 grid)
+│   ├── app.py               # PySide6 GUI entry point
+│   ├── gui/                 # GUI tabs (sender, receiver), widgets
+│   ├── core/protocol.py     # Shared encoding/decoding
+│   ├── receiver.py          # Standalone camera receiver
+│   ├── sender.py            # Standalone PC sender (3x5 grid)
 │   ├── test_protocol.py     # Protocol tests
 │   ├── visualize.py         # Grid visualization
 │   ├── simulate.py          # End-to-end simulation
@@ -67,11 +81,21 @@ python3 visualize.py
 
 Shows how bytes are displayed as grids.
 
-### 3. Run the Windows Receiver
+### 3. Run the Windows GUI
 
 ```bash
 cd windows
 pip install -r requirements.txt
+python app.py
+```
+
+- **Sender** tab: type a message, pick a grid size, press Send
+- **Receiver** tab: pick the camera, press Start, then Save the decoded text
+
+### 4. Run the Windows Receiver (standalone)
+
+```bash
+cd windows
 python receiver.py
 ```
 
@@ -80,7 +104,7 @@ python receiver.py
 - Press `q` to quit
 - Press `r` to reset
 
-### 4. Run the Windows Sender (Optional)
+### 5. Run the Windows Sender (standalone, optional)
 
 ```bash
 cd windows
@@ -89,32 +113,39 @@ python sender.py
 
 Enter text and click SEND to display the 3x5 grid.
 
-### 5. Build and Run Android App
+### 6. Build and Run the Android App
 
 1. Open `android/` folder in Android Studio
-2. Build and run on device/emulator
-3. Enter text and tap SEND
-4. Point another device's camera at the screen
+2. Build and run on a physical device (the emulator has no real camera signal path)
+3. Tap **Send** to transmit, or **Receive** to decode another screen
+4. Grant the camera permission the first time you open **Receive**
 
 ## Usage Examples
 
 ### Example 1: Send "Hello" from Android
 
-1. Open Transferer app on Android
+1. Open Transferer app on Android and tap **Send**
 2. Type "Hello" in the input field
-3. Tap SEND
-4. The app displays each byte as a 2x4 grid at 150ms intervals
-5. Receiver captures and decodes the data
+3. Choose a speed and tap SEND
+4. The app displays each byte as a 2x4 grid (180ms per frame at Normal speed)
+5. A receiver captures and decodes the data
 
-### Example 2: Receive with Windows
+### Example 2: Receive on Android
 
-1. Run `python receiver.py`
-2. Point webcam at Android screen showing the grid
-3. Wait for "Sync complete" message
-4. Data appears in console when transfer completes
+1. Open Transferer app and tap **Receive**
+2. Grant camera access, then point it at a sender's screen
+3. Wait for the status to reach "Transfer complete"
+4. Copy or share the decoded message
+
+### Example 3: Receive with Windows
+
+1. Run `python app.py` (Receiver tab) or `python receiver.py`
+2. Point webcam at the Android screen showing the grid
+3. Wait for the sync and payload frames to be decoded
+4. Data appears when transfer completes
 5. Optionally save to file
 
-### Example 3: Simulate Transfer
+### Example 4: Simulate Transfer
 
 ```bash
 python3 simulate.py
@@ -164,8 +195,8 @@ Bits are read **left to right, top to bottom**:
 ```
 
 ### Frame Rate
-- Android: 150ms per frame (default)
-- Windows: Adjustable via slider (50-500ms)
+- Android: Slow 300ms / Normal 180ms (default) / Fast 120ms per frame
+- Windows: Adjustable via slider (50-500ms, default 150ms)
 
 ### Data Limitations
 - Maximum message size: 255 bytes (limited by 1-byte length field)
@@ -174,11 +205,21 @@ Bits are read **left to right, top to bottom**:
 ## Files Reference
 
 ### Android
-- `MainActivity.kt` - UI and animation logic
+- `MainActivity.kt` - Home screen (Send / Receive)
+- `SendActivity.kt` - Sender screen and animation logic
+- `ReceiveActivity.kt` - Camera receiver screen
 - `BitGridView.kt` - Custom view for rendering grid
+- `BitGridReceiver.kt` - Receiver state machine
+- `GridDecoder.kt` - Samples the bit grid into bytes
+- `LumaFrameExtractor.kt` - Converts camera frames to grayscale
+- `ByteStabilizer.kt` - Collapses repeated bytes between sync frames
+- `DetectionOverlayView.kt` - Detected-area highlight and manual selection
 - `TransferProtocol.kt` - Data encoding
 
 ### Windows
+- `app.py` - PySide6 GUI entry point
+- `gui/` - Sender/receiver tabs and shared widgets
+- `core/protocol.py` - Shared encoding/decoding
 - `receiver.py` - OpenCV-based camera receiver
 - `sender.py` - Tkinter-based PC sender
 - `test_protocol.py` - Unit tests for protocol

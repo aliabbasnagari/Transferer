@@ -15,12 +15,12 @@ object TransferProtocol {
         val length = data.size
         val checksum = computeChecksum(data)
 
-        val packet = ByteArray(1 + 1 + length + 1)
+        val packet = ByteArray(length + 2)
         packet[0] = length.toByte()
         System.arraycopy(data, 0, packet, 1, length)
         packet[packet.size - 1] = checksum
 
-        val frame = ByteArray(SYNC_COUNT + 1 + 1 + packet.size)
+        val frame = ByteArray(SYNC_COUNT + 1 + packet.size)
         var idx = 0
         repeat(SYNC_COUNT) {
             frame[idx++] = SYNC_BYTE

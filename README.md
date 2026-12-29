@@ -11,14 +11,20 @@ Transferer sends data by displaying a grid of black/white squares (bits) on one 
 
 ## Components
 
-### Android App (Sender)
+### Android App (Send + Receive)
 - **Grid Size:** 2×4 (2 columns, 4 rows = 8 bits per frame)
-- Displays data as animated checkerboard pattern
-- Each frame represents one byte of data
+- Home screen offers two entry points: **Send** and **Receive**
+- **Send:** shows the bit grid full-screen, with speed (Slow / Normal / Fast),
+  max-brightness toggle, progress and a live byte counter
+- **Receive:** live camera preview with automatic grid detection, torch,
+  lens flip, orientation cycling (upright / 90° / 180° / 270°), manual area
+  selection, and copy / share actions for the decoded message
 
 ### Windows App
-- **Receiver:** Uses OpenCV to capture camera feed and decode the grid
-- **Sender:** Optional PC sender with 3×5 grid (15 bits per frame)
+- **GUI (`app.py`):** PySide6 app with sender and receiver tabs; the receiver
+  captures the camera feed, detects the grid and decodes it with OpenCV
+- **Standalone scripts:** `receiver.py` (OpenCV receiver) and `sender.py`
+  (PC sender with 3×5 grid) for quick terminal-based use
 
 ## Protocol
 
@@ -34,23 +40,41 @@ Transferer sends data by displaying a grid of black/white squares (bits) on one 
 
 ## Usage
 
-### Android Sender
-1. Open the Transferer app
-2. Enter text in the input field
-3. Tap "SEND"
-4. Point a camera at the screen to receive the data
+### Android — Send
+1. Open the Transferer app and tap **Send**
+2. Type a message; the byte count updates as you type
+3. Pick a speed (Slow / Normal / Fast) and optionally enable **Max brightness**
+4. Tap **SEND** — the grid starts blinking on screen
+5. Tap **STOP** to end the transmission early
 
-### Windows Receiver
+### Android — Receive
+1. Open the Transferer app and tap **Receive**
+2. Grant camera access when prompted
+3. Point the camera at a sender's screen; the detected area is highlighted
+4. Use **Torch**, **Flip camera** or **Rotate grid** if the signal is not locking on
+5. Use **Select area** and drag on the preview to decode a fixed region
+6. When complete, **Copy** or **Share** the message, or tap **Scan again**
+
+### Windows GUI
 ```bash
 cd windows
 pip install -r requirements.txt
+python app.py
+```
+
+- **Sender** tab: enter text, pick the grid size, press Send
+- **Receiver** tab: pick the camera, press Start, then Save the result
+
+### Windows Receiver (standalone)
+```bash
+cd windows
 python receiver.py
 ```
 
 - Point camera at the sender's screen
 - Press 'q' to quit, 'r' to reset
 
-### Windows Sender (Optional)
+### Windows Sender (standalone, optional)
 ```bash
 cd windows
 python sender.py
@@ -63,12 +87,13 @@ python sender.py
 
 ### Android
 - Android 8.0+ (API 26)
-- No special permissions required
+- Camera permission (only requested when opening **Receive**)
 
 ### Windows
 - Python 3.8+
 - opencv-python
 - numpy
+- PySide6 (GUI only)
 - Webcam or camera device
 
 ## Grid Layout
