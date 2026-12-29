@@ -21,7 +21,6 @@ class BitGridView @JvmOverloads constructor(
     var rows: Int = 4
         set(value) { field = value; invalidate() }
 
-    private val bits = Array(24) { BooleanArray(1) } { booleanArrayOf(false) }
     private var bitGrid: Array<BooleanArray> = Array(4) { BooleanArray(2) }
 
     private val cellPaint = Paint().apply { style = Paint.Style.FILL }
