@@ -1,83 +1,126 @@
 """
-Transferer Protocol - Shared encoding/decoding logic
+Transferer protocol v2 - shared with the Android app (FrameCodec.kt).
 
-Frame format:
-    [SYNC: 0xAA x 6] [START: 0x55] [LENGTH: 1 byte] [DATA: N bytes] [CHECKSUM: 1 byte]
+A message is split into numbered chunks. Every picture shown on screen is one
+self-contained frame:
+
+    [ID] [INDEX] [TOTAL] [LENGTH] [PAYLOAD: 16 bytes] [CRC32: 4 bytes]
+
+The sender loops over the frames, so the receiver may start at any time, miss
+frames and see them in any order. ID is the low byte of the CRC32 of the whole
+message and is checked again once all chunks have arrived.
 """
 
-from typing import List, Tuple
+import zlib
+from typing import List, Optional
 
-SYNC_BYTE: int = 0xAA
-SYNC_COUNT: int = 6
-START_DELIMITER: int = 0x55
-
-
-def compute_checksum(data: bytes) -> int:
-    return sum(data) & 0xFF
-
-
-def encode_message(text: str) -> bytes:
-    data = text.encode("utf-8")
-    length = len(data)
-    checksum = compute_checksum(data)
-
-    packet = bytes([length]) + data + bytes([checksum])
-    frame = bytes([SYNC_BYTE] * SYNC_COUNT) + bytes([START_DELIMITER]) + packet
-    return frame
+GRID = 14            # data cells per side
+TOTAL = GRID + 2     # including the black border ring
+PAYLOAD_SIZE = 16
+FRAME_BYTES = 4 + PAYLOAD_SIZE + 4
+MAX_CHUNKS = 255
+MAX_MESSAGE_BYTES = MAX_CHUNKS * PAYLOAD_SIZE
 
 
-def bytes_to_bits(data: bytes) -> List[int]:
-    bits: List[int] = []
-    for byte in data:
-        for i in range(7, -1, -1):
-            bits.append((byte >> i) & 1)
-    return bits
+def _build_mask() -> List[int]:
+    """Fixed LFSR pattern that keeps frames from being mostly one colour."""
+    state, mask = 0xACE1, []
+    for _ in range(GRID * GRID):
+        bit = state & 1
+        state >>= 1
+        if bit:
+            state ^= 0xB400
+        mask.append(bit)
+    return mask
 
 
-def bits_to_bytes(bits: List[int]) -> bytes:
-    result = bytearray()
-    for i in range(0, len(bits) - 7, 8):
-        byte = 0
-        for j in range(8):
-            byte = (byte << 1) | bits[i + j]
-        result.append(byte)
-    return bytes(result)
+MASK = _build_mask()
 
 
-def decode_frame(frame: bytes) -> dict:
-    result = {
-        "sync_count": 0,
-        "start_found": False,
-        "length": 0,
-        "data": b"",
-        "checksum": 0,
-        "valid": False,
-    }
+def encode_frames(data: bytes) -> List[bytes]:
+    if not data:
+        raise ValueError("Message is empty")
+    if len(data) > MAX_MESSAGE_BYTES:
+        raise ValueError(f"Message is {len(data)} bytes; the limit is {MAX_MESSAGE_BYTES}")
 
-    idx = 0
-    while idx < len(frame) and frame[idx] == SYNC_BYTE:
-        result["sync_count"] += 1
-        idx += 1
+    message_id = zlib.crc32(data) & 0xFF
+    chunks = [data[i:i + PAYLOAD_SIZE] for i in range(0, len(data), PAYLOAD_SIZE)]
+    frames = []
+    for index, chunk in enumerate(chunks):
+        body = bytes([message_id, index, len(chunks), len(chunk)])
+        body += chunk.ljust(PAYLOAD_SIZE, b"\0")
+        frames.append(body + zlib.crc32(body).to_bytes(4, "big"))
+    return frames
 
-    if idx >= len(frame) or frame[idx] != START_DELIMITER:
-        return result
 
-    result["start_found"] = True
-    idx += 1
+def is_valid_frame(frame: bytes) -> bool:
+    if len(frame) != FRAME_BYTES:
+        return False
+    index, total, length = frame[1], frame[2], frame[3]
+    if total < 1 or index >= total or not 1 <= length <= PAYLOAD_SIZE:
+        return False
+    return zlib.crc32(frame[:-4]) == int.from_bytes(frame[-4:], "big")
 
-    if idx >= len(frame):
-        return result
 
-    result["length"] = frame[idx]
-    idx += 1
+def frame_to_cells(frame: bytes) -> List[int]:
+    """Row-major cell colours of the data area: 1 = black."""
+    cells = []
+    for i in range(GRID * GRID):
+        bit = (frame[i // 8] >> (7 - i % 8)) & 1 if i < len(frame) * 8 else 0
+        cells.append(bit ^ MASK[i])
+    return cells
 
-    if idx + result["length"] + 1 > len(frame):
-        return result
 
-    result["data"] = frame[idx : idx + result["length"]]
-    idx += result["length"]
-    result["checksum"] = frame[idx]
-    idx += 1
+def cells_to_frame(cells) -> bytes:
+    frame = bytearray(FRAME_BYTES)
+    for i in range(FRAME_BYTES * 8):
+        if int(cells[i]) ^ MASK[i]:
+            frame[i // 8] |= 0x80 >> (i % 8)
+    return bytes(frame)
 
-    result["valid"] = compute_checksum(result["data"]) == result["checksum"]
-    return result
+
+class Assembler:
+    """Collects frames in any order until the message is whole."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.message_id: Optional[int] = None
+        self.total = 0
+        self.chunks = {}
+        self.data: Optional[bytes] = None
+
+    @property
+    def received(self) -> int:
+        return len(self.chunks)
+
+    @property
+    def complete(self) -> bool:
+        return self.data is not None
+
+    def missing(self) -> List[int]:
+        return [i for i in range(self.total) if i not in self.chunks]
+
+    def add(self, frame: bytes) -> bool:
+        """Returns True when the frame contributed a new chunk."""
+        if self.complete or not is_valid_frame(frame):
+            return False
+
+        message_id, index, total, length = frame[:4]
+        chunk = frame[4:4 + length]
+        if (message_id, total) != (self.message_id, self.total) or \
+                self.chunks.get(index, chunk) != chunk:
+            self.reset()  # the sender switched to a different message
+            self.message_id, self.total = message_id, total
+        if index in self.chunks:
+            return False
+
+        self.chunks[index] = chunk
+        if len(self.chunks) == self.total:
+            data = b"".join(self.chunks[i] for i in range(self.total))
+            if zlib.crc32(data) & 0xFF == self.message_id:
+                self.data = data
+            else:
+                self.reset()
+        return True

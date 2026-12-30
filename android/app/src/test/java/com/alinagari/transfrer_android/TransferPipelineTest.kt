@@ -2,369 +2,144 @@ package com.alinagari.transfrer_android
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.min
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 
-/**
- * Verifies the optical pipeline end to end on the JVM by rendering the same frames the
- * sender draws and decoding them the way the receiver does.
- */
+/** Renders what the sender draws, "photographs" it badly and decodes it again. */
 class TransferPipelineTest {
 
-    private val imageWidth = 240
-    private val imageHeight = 320
+    private val width = 720
+    private val height = 1280
+
+    private class Photo(val luma: IntArray, val frame: ByteArray?)
 
     @Test
-    fun detectsGridAndDecodesByte() {
-        val frame = renderFrame(0x37)
-        val region = GridDecoder.detect(frame.luma, frame.width, frame.height)
-
-        assertNotNull("grid should be detected", region)
-        val decoded = GridDecoder.sample(frame.luma, frame.width, frame.height, region!!)
-        assertNotNull(decoded)
-        assertEquals(0x37, decoded!!.byte)
+    fun matchesPythonVector() {
+        // Printed by windows/core/protocol.py for the same message.
+        val hex = FrameCodec.encodeFrames("Transferer v2".toByteArray())[0]
+            .joinToString("") { "%02x".format(it) }
+        assertEquals("ab00010d5472616e7366657265722076320000002cfd36f8", hex)
     }
 
     @Test
-    fun decodesWholeMessage() {
-        val message = "Hello, optical world!"
-        val encoded = TransferProtocol.encodeMessage(TransferProtocol.textToBytes(message))
-
-        val received = ArrayList<Byte>()
-        encoded.forEachIndexed { index, byte ->
-            val frame = renderFrame(byte)
-            val region = GridDecoder.detect(frame.luma, frame.width, frame.height)
-            assertNotNull("grid missing on frame $index", region)
-            val decoded = GridDecoder.sample(frame.luma, frame.width, frame.height, region!!)
-            assertNotNull("frame $index undecodable", decoded)
-            received.add(decoded!!.byte.toByte())
-        }
-
-        assertArrayEquals(encoded, received.toByteArray())
+    fun assemblesOutOfOrderWithDuplicates() {
+        val message = ByteArray(700) { it.toByte() }
+        val frames = FrameCodec.encodeFrames(message)
+        val assembler = Assembler()
+        (frames + frames).shuffled(Random(1)).forEach { assembler.add(it) }
+        assertArrayEquals(message, assembler.data)
     }
 
     @Test
-    fun decodesEveryOrientation() {
-        val source = renderFrame(0x5A)
-        val cases = listOf(
-            GridDecoder.Orientation.NORMAL to source,
-            GridDecoder.Orientation.ROT90 to rotateCw(source),
-            GridDecoder.Orientation.ROT180 to rotateCw(rotateCw(source)),
-            GridDecoder.Orientation.ROT270 to rotateCw(rotateCw(rotateCw(source)))
-        )
-
-        for ((orientation, image) in cases) {
-            val region = GridDecoder.detect(image.luma, image.width, image.height)
-            assertNotNull("no region for $orientation", region)
-            val decoded = GridDecoder.sample(
-                image.luma,
-                image.width,
-                image.height,
-                region!!,
-                orientation
-            )
-            assertNotNull("undecodable for $orientation", decoded)
-            assertEquals(orientation.name, 0x5A, decoded!!.byte)
-        }
+    fun rejectsCorruptFrame() {
+        val frame = FrameCodec.encodeFrames("hello".toByteArray())[0]
+        frame[6] = (frame[6].toInt() xor 1).toByte()
+        assertFalse(Assembler().add(frame))
     }
 
     @Test
-    fun decodesNoisyBlurredFrames() {
-        val values = listOf(
-            0x00, 0xFF, 0xAA, 0x55, 0x01, 0x80, 0x7F, 0x3C,
-            0xC3, 0x96, 0x69, 0x24, 0x1B, 0xE7, 0x5A, 0xA5
-        )
-
-        for (seed in 1..3) {
-            for (value in values) {
-                val frame = renderFrame(value.toByte())
-                val degraded = blur(addNoise(frame.luma, seed * 31 + value))
-                val region = GridDecoder.detect(degraded, frame.width, frame.height)
-
-                assertNotNull("grid lost for ${value.toString(16)} seed $seed", region)
-                val decoded = GridDecoder.sample(degraded, frame.width, frame.height, region!!)
-                assertNotNull("undecodable for ${value.toString(16)} seed $seed", decoded)
-                assertEquals("byte ${value.toString(16)} seed $seed", value, decoded!!.byte)
+    fun readsTiltedRotatedAndMirroredFramesAmongClutter() {
+        val random = Random(7)
+        val decoder = GridDecoder()
+        val attempts = 120
+        var read = 0
+        repeat(attempts) { i ->
+            val sent = FrameCodec.encodeFrames(random.nextBytes(16))[0]
+            val photo = photograph(sent, random, mirrored = i % 4 == 0)
+            val found = decoder.decode(photo.luma, width, height)?.frame
+            if (found != null) {
+                assertArrayEquals("accepted a wrong frame", sent, found)
+                read++
             }
         }
+        println("read $read/$attempts degraded pictures")
+        assertTrue("only read $read/$attempts", read >= attempts * 95 / 100)
     }
 
     @Test
-    fun decodesDimmedFrame() {
-        val frame = renderFrame(0x33)
-        val dimmed = IntArray(frame.luma.size) { (frame.luma[it] * 0.45f).toInt() }
-
-        val region = GridDecoder.detect(dimmed, frame.width, frame.height)
-        assertNotNull(region)
-        val decoded = GridDecoder.sample(dimmed, frame.width, frame.height, region!!)
-        assertEquals(0x33, decoded!!.byte)
-    }
-
-    private fun addNoise(luma: IntArray, seed: Int): IntArray {
-        var state = seed * 2654435761u.toInt() or 1
-        return IntArray(luma.size) { index ->
-            state = state * 1103515245 + 12345
-            val noise = ((state ushr 16) and 0xFF) - 128
-            (luma[index] + noise / 6).coerceIn(0, 255)
+    fun noDataFromClutter() {
+        val random = Random(3)
+        val decoder = GridDecoder()
+        repeat(40) {
+            val photo = photograph(null, random, mirrored = false)
+            assertNull(decoder.decode(photo.luma, width, height)?.frame)
         }
     }
 
-    private fun blur(luma: IntArray): IntArray {
-        val width = imageWidth
-        val height = imageHeight
-        val out = IntArray(luma.size)
+    private fun photograph(frame: ByteArray?, random: Random, mirrored: Boolean): Photo {
+        val background = random.nextInt(40, 200)
+        val scene = IntArray(width * height) { background }
+        repeat(25) {
+            val x0 = random.nextInt(width)
+            val y0 = random.nextInt(height)
+            val w = random.nextInt(20, 300)
+            val h = random.nextInt(20, 400)
+            val shade = random.nextInt(256)
+            for (y in y0 until minOf(height, y0 + h)) {
+                for (x in x0 until minOf(width, x0 + w)) scene[y * width + x] = shade
+            }
+        }
+        if (frame != null) draw(scene, frame, random)
+
+        val dim = 0.7 + random.nextDouble() * 0.5
+        val out = IntArray(width * height)
         for (y in 0 until height) {
             for (x in 0 until width) {
                 var sum = 0
-                var count = 0
                 for (dy in -1..1) {
                     for (dx in -1..1) {
-                        val ny = y + dy
-                        val nx = x + dx
-                        if (ny in 0 until height && nx in 0 until width) {
-                            sum += luma[ny * width + nx]
-                            count++
-                        }
+                        sum += scene[(y + dy).coerceIn(0, height - 1) * width + (x + dx).coerceIn(0, width - 1)]
                     }
                 }
-                out[y * width + x] = sum / count
+                val value = sum / 9 * (dim + 0.3 * x / width) + random.nextInt(-10, 11)
+                out[y * width + if (mirrored) width - 1 - x else x] = value.toInt().coerceIn(0, 255)
             }
         }
-        return out
+        return Photo(out, frame)
     }
 
-    @Test
-    fun endToEndPipelineDecodesMessage() {
-        val message = "Hello, optical world! 42"
-        val encoded = TransferProtocol.encodeMessage(TransferProtocol.textToBytes(message))
-        val stabilizer = ByteStabilizer()
-        val receiver = BitGridReceiver()
-
-        var now = 0L
-        encoded.forEachIndexed { index, byte ->
-            val frame = renderFrame(byte)
-            val degraded = blur(addNoise(frame.luma, index + 7))
-            val region = GridDecoder.detect(degraded, frame.width, frame.height)
-            val decoded = region?.let { GridDecoder.sample(degraded, frame.width, frame.height, it) }
-
-            assertNotNull("frame $index undecodable", decoded)
-            val byteValue = decoded!!.byte
-
-            // Roughly five camera samples land on every transmitted frame.
-            repeat(5) {
-                stabilizer.accept(byteValue, now)?.let { receiver.accept(it, now) }
-                now += 35
-            }
-            now += 140
+    /** Paints the frame and its quiet zone at a random angle with uneven corners. */
+    private fun draw(scene: IntArray, frame: ByteArray, random: Random) {
+        val cells = FrameCodec.frameToCells(frame)
+        val side = FrameCodec.TOTAL + 2
+        val half = 170 + random.nextDouble() * 120
+        val angle = random.nextDouble() * 2 * Math.PI
+        val cx = width / 2.0
+        val cy = height / 2.0
+        val quad = listOf(-1.0 to -1.0, 1.0 to -1.0, 1.0 to 1.0, -1.0 to 1.0).map { (dx, dy) ->
+            val x = dx * half * cos(angle) - dy * half * sin(angle)
+            val y = dx * half * sin(angle) + dy * half * cos(angle)
+            Pair(
+                cx + x + (random.nextDouble() - 0.5) * 0.16 * half,
+                cy + y + (random.nextDouble() - 0.5) * 0.16 * half
+            )
         }
 
-        assertEquals(BitGridReceiver.State.COMPLETE, receiver.state)
-        assertArrayEquals(TransferProtocol.textToBytes(message), receiver.payload)
-    }
-
-    @Test
-    fun rejectsUniformScreens() {
-        val dark = IntArray(imageWidth * imageHeight) { 12 }
-        assertNull(GridDecoder.detect(dark, imageWidth, imageHeight))
-
-        val bright = IntArray(imageWidth * imageHeight) { 245 }
-        assertNull(GridDecoder.detect(bright, imageWidth, imageHeight))
-    }
-
-    @Test
-    fun receiverDecodesEncodedMessage() {
-        val message = "Transfer works"
-        val encoded = TransferProtocol.encodeMessage(TransferProtocol.textToBytes(message))
-        val receiver = BitGridReceiver()
-
-        encoded.forEach { receiver.accept(it.toInt()) }
-
-        assertEquals(BitGridReceiver.State.COMPLETE, receiver.state)
-        assertArrayEquals(
-            TransferProtocol.textToBytes(message),
-            receiver.payload
-        )
-    }
-
-    @Test
-    fun receiverReportsChecksumFailure() {
-        val encoded = TransferProtocol.encodeMessage(TransferProtocol.textToBytes("data"))
-        val corrupted = encoded.copyOf()
-        corrupted[corrupted.size - 1] = (corrupted[corrupted.size - 1] + 1).toByte()
-
-        val receiver = BitGridReceiver()
-        corrupted.forEach { receiver.accept(it.toInt()) }
-
-        assertEquals(BitGridReceiver.State.ERROR, receiver.state)
-        assertNotNull(receiver.error)
-    }
-
-    @Test
-    fun receiverIgnoresStrayBytes() {
-        val encoded = TransferProtocol.encodeMessage(TransferProtocol.textToBytes("ok"))
-        val receiver = BitGridReceiver()
-
-        receiver.accept(0x01)
-        receiver.accept(0x99)
-        assertEquals(BitGridReceiver.State.WAITING, receiver.state)
-
-        encoded.forEach { receiver.accept(it.toInt()) }
-        assertEquals(BitGridReceiver.State.COMPLETE, receiver.state)
-    }
-
-    @Test
-    fun stabilizerEmitsOneBytePerChangedFrame() {
-        val frames = listOf(0xAA, 0x55, 0x03, 0x41, 0x42, 0x43, 0x7E, 0x10)
-
-        val emitted = playFrames(ByteStabilizer(), frames, frameDurationMs = 180)
-
-        assertEquals(frames, emitted)
-    }
-
-    @Test
-    fun stabilizerRecoversRepeatedBytes() {
-        val stabilizer = ByteStabilizer()
-        val frames = listOf(0x48, 0x69, 0x41, 0x41, 0x41, 0x41, 0x4F)
-
-        val emitted = playFrames(stabilizer, frames, frameDurationMs = 180)
-
-        assertEquals(frames, emitted)
-    }
-
-    @Test
-    fun stabilizerRecoversRepeatedBytesAtFastAndSlowSpeeds() {
-        val frames = listOf(0x48, 0x41, 0x41, 0x41, 0x4F)
-
-        assertEquals(frames, playFrames(ByteStabilizer(), frames, frameDurationMs = 120))
-        assertEquals(frames, playFrames(ByteStabilizer(), frames, frameDurationMs = 300))
-    }
-
-    @Test
-    fun stabilizerCollapsesTheSyncPreamble() {
-        // Repeated bytes before the frame period is learned are collapsed. This is harmless
-        // because the receiver only needs one sync byte before the start delimiter.
-        val frames = listOf(0xAA, 0xAA, 0xAA, 0x55, 0x05, 0x48, 0x65, 0x6C, 0x6C, 0x6F)
-
-        val emitted = playFrames(ByteStabilizer(), frames, frameDurationMs = 180)
-
-        assertTrue(emitted.containsAll(listOf(0xAA, 0x55, 0x05, 0x48, 0x65, 0x6C, 0x6F)))
-        assertEquals(1, emitted.count { it == 0xAA })
-    }
-
-    private fun playFrames(
-        stabilizer: ByteStabilizer,
-        frames: List<Int>,
-        frameDurationMs: Int,
-        sampleIntervalMs: Int = 35
-    ): List<Int> {
-        val emitted = ArrayList<Int>()
-        var now = 0L
-        frames.forEach { byte ->
-            val frameEnd = now + frameDurationMs
-            while (now < frameEnd) {
-                stabilizer.accept(byte, now)?.let { emitted.add(it) }
-                now += sampleIntervalMs
+        // Inverse bilinear lookup by sampling the source densely.
+        val steps = side * 48
+        for (j in 0 until steps) {
+            val v = (j + 0.5) / steps
+            for (i in 0 until steps) {
+                val u = (i + 0.5) / steps
+                val x = (quad[0].first * (1 - u) + quad[1].first * u) * (1 - v) +
+                    (quad[3].first * (1 - u) + quad[2].first * u) * v
+                val y = (quad[0].second * (1 - u) + quad[1].second * u) * (1 - v) +
+                    (quad[3].second * (1 - u) + quad[2].second * u) * v
+                val col = (u * side).toInt() - 1
+                val row = (v * side).toInt() - 1
+                val black = when {
+                    row !in 0 until FrameCodec.TOTAL || col !in 0 until FrameCodec.TOTAL -> false
+                    row == 0 || col == 0 || row == FrameCodec.TOTAL - 1 || col == FrameCodec.TOTAL - 1 -> true
+                    else -> cells[(row - 1) * FrameCodec.GRID + col - 1]
+                }
+                scene[y.toInt().coerceIn(0, height - 1) * width + x.toInt().coerceIn(0, width - 1)] =
+                    if (black) 25 else 230
             }
         }
-        return emitted
-    }
-
-    @Test
-    fun stabilizerCollapsesSamplesWithinOneFrame() {
-        val stabilizer = ByteStabilizer()
-        val emitted = ArrayList<Int>()
-        var now = 0L
-        val frameEnd = 180L
-        while (now < frameEnd) {
-            stabilizer.accept(0x41, now)?.let { emitted.add(it) }
-            now += 35
-        }
-
-        assertEquals(1, emitted.size)
-    }
-
-    private class Rendered(val luma: IntArray, val width: Int, val height: Int)
-
-    /** Draws the frame the way [BitGridView] does, on a dark screen background. */
-    private fun renderFrame(byte: Byte): Rendered {
-        val cols = GridDecoder.COLS
-        val rows = GridDecoder.ROWS
-        val luma = IntArray(imageWidth * imageHeight) { 10 }
-
-        val padding = 12f
-        val availableWidth = imageWidth - 2 * padding
-        val availableHeight = imageHeight - 2 * padding
-        val cellSize = min(availableWidth / cols, availableHeight / rows).toInt()
-        val gridWidth = cellSize * cols
-        val gridHeight = cellSize * rows
-        val startX = ((imageWidth - gridWidth) / 2f).toInt()
-        val startY = ((imageHeight - gridHeight) / 2f).toInt()
-
-        for (row in 0 until rows) {
-            for (col in 0 until cols) {
-                val bitIndex = row * cols + col
-                val isBlack = bitIndex < 8 && ((byte.toInt() shr (7 - bitIndex)) and 1) == 1
-                val value = if (isBlack) 0 else 255
-                fillRect(
-                    luma,
-                    startX + col * cellSize,
-                    startY + row * cellSize,
-                    cellSize,
-                    cellSize,
-                    value
-                )
-            }
-        }
-
-        val stroke = (cellSize * 0.07f).toInt().coerceAtLeast(1)
-        drawFrame(luma, startX, startY, gridWidth, gridHeight, stroke)
-
-        return Rendered(luma, imageWidth, imageHeight)
-    }
-
-    private fun fillRect(
-        luma: IntArray,
-        left: Int,
-        top: Int,
-        width: Int,
-        height: Int,
-        value: Int
-    ) {
-        for (y in top until top + height) {
-            if (y < 0 || y >= imageHeight) continue
-            for (x in left until left + width) {
-                if (x < 0 || x >= imageWidth) continue
-                luma[y * imageWidth + x] = value
-            }
-        }
-    }
-
-    private fun drawFrame(
-        luma: IntArray,
-        left: Int,
-        top: Int,
-        width: Int,
-        height: Int,
-        stroke: Int
-    ) {
-        fillRect(luma, left - stroke, top - stroke, width + 2 * stroke, stroke, 255)
-        fillRect(luma, left - stroke, top + height, width + 2 * stroke, stroke, 255)
-        fillRect(luma, left - stroke, top, stroke, height, 255)
-        fillRect(luma, left + width, top, stroke, height, 255)
-    }
-
-    private fun rotateCw(frame: Rendered): Rendered {
-        val width = frame.height
-        val height = frame.width
-        val luma = IntArray(width * height)
-        for (y in 0 until frame.height) {
-            for (x in 0 until frame.width) {
-                luma[x * width + (frame.height - 1 - y)] = frame.luma[y * frame.width + x]
-            }
-        }
-        return Rendered(luma, width, height)
     }
 }

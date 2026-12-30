@@ -14,31 +14,13 @@ def test_core_protocol():
     """Test core protocol module."""
     print("Testing core.protocol...")
     
-    from core.protocol import (
-        SYNC_BYTE, SYNC_COUNT, START_DELIMITER,
-        compute_checksum, encode_message, decode_frame,
-        bytes_to_bits, bits_to_bytes
-    )
-    
-    # Test encoding
-    test_msg = "Hello, Transferer!"
-    encoded = encode_message(test_msg)
-    assert len(encoded) > 0, "Encoding failed"
-    assert encoded[:6] == bytes([SYNC_BYTE] * 6), "Sync pattern missing"
-    assert encoded[6] == START_DELIMITER, "Start delimiter missing"
-    
-    # Test decoding
-    decoded = decode_frame(encoded)
-    assert decoded['valid'], "Decoding failed"
-    assert decoded['data'].decode('utf-8') == test_msg, "Data mismatch"
-    
-    # Test bit conversion
-    test_bytes = bytes([0x48, 0x65, 0x6C, 0x6C, 0x6F])  # "Hello"
-    bits = bytes_to_bits(test_bytes)
-    assert len(bits) == 40, "Bit conversion length wrong"
-    
-    recovered = bits_to_bytes(bits)
-    assert recovered == test_bytes, "Bit conversion failed"
+    from core.protocol import Assembler, encode_frames
+
+    message = "Hello, Transferer!".encode("utf-8")
+    assembler = Assembler()
+    for frame in encode_frames(message):
+        assembler.add(frame)
+    assert assembler.data == message, "Data mismatch"
     
     print("✓ core.protocol - all tests passed")
     return True
@@ -78,6 +60,7 @@ def test_file_structure():
         'app.py',
         'core/__init__.py',
         'core/protocol.py',
+        'core/vision.py',
         'gui/__init__.py',
         'gui/styles.py',
         'gui/widgets.py',

@@ -26,7 +26,7 @@ class SendActivity : AppCompatActivity() {
     private lateinit var progressBar: LinearProgressIndicator
 
     private val handler = Handler(Looper.getMainLooper())
-    private var encodedData: ByteArray? = null
+    private var frames: List<ByteArray> = emptyList()
     private var frameIndex = 0
     private var isSending = false
 
@@ -35,19 +35,15 @@ class SendActivity : AppCompatActivity() {
 
     private val frameRunnable = object : Runnable {
         override fun run() {
-            val data = encodedData ?: return
             if (!isSending) return
 
-            if (frameIndex >= data.size) {
-                finishTransfer()
-                return
-            }
-
-            bitGridView.setByte(data[frameIndex])
-
-            val percent = ((frameIndex + 1) * 100 / data.size)
-            progressBar.progress = percent
-            statusText.text = getString(R.string.send_status_running, percent)
+            // Loops until the user stops it: the receiver picks up anything it missed.
+            val index = frameIndex % frames.size
+            bitGridView.setFrame(frames[index])
+            progressBar.progress = (index + 1) * 100 / frames.size
+            statusText.text = getString(
+                R.string.send_status_running, index + 1, frames.size, frameIndex / frames.size + 1
+            )
 
             frameIndex++
             handler.postDelayed(this, frameDelayMs)
@@ -72,10 +68,6 @@ class SendActivity : AppCompatActivity() {
         sendButton = findViewById(R.id.sendButton)
         statusText = findViewById(R.id.statusText)
         progressBar = findViewById(R.id.progressBar)
-
-        bitGridView.cols = GridDecoder.COLS
-        bitGridView.rows = GridDecoder.ROWS
-        bitGridView.idle()
 
         savedBrightness = window.attributes.screenBrightness
 
@@ -106,7 +98,7 @@ class SendActivity : AppCompatActivity() {
         sendButton.isEnabled = hasText || isSending
         if (!isSending) {
             statusText.text = if (hasText) {
-                getString(R.string.send_bytes_count, TransferProtocol.textToBytes(inputField.text.toString()).size)
+                getString(R.string.send_bytes_count, inputField.text.toString().toByteArray().size)
             } else {
                 getString(R.string.send_status_idle)
             }
@@ -121,7 +113,12 @@ class SendActivity : AppCompatActivity() {
             return
         }
 
-        encodedData = TransferProtocol.encodeMessage(TransferProtocol.textToBytes(text))
+        val data = text.toByteArray()
+        if (data.size > FrameCodec.MAX_MESSAGE_BYTES) {
+            statusText.text = getString(R.string.send_status_too_long, FrameCodec.MAX_MESSAGE_BYTES)
+            return
+        }
+        frames = FrameCodec.encodeFrames(data)
         frameIndex = 0
         isSending = true
 
@@ -143,17 +140,7 @@ class SendActivity : AppCompatActivity() {
         handler.removeCallbacks(frameRunnable)
         restoreUi()
         statusText.setText(R.string.send_status_stopped)
-        bitGridView.idle()
-    }
-
-    private fun finishTransfer() {
-        isSending = false
-        handler.removeCallbacks(frameRunnable)
-        val size = encodedData?.size ?: 0
-        restoreUi()
-        statusText.text = getString(R.string.send_status_done, size)
-        progressBar.progress = 100
-        bitGridView.idle()
+        bitGridView.setFrame(null)
     }
 
     private fun restoreUi() {
@@ -164,10 +151,12 @@ class SendActivity : AppCompatActivity() {
         setScreenBrightness(savedBrightness)
     }
 
+    /** Hidden while sending so the grid gets the screen. */
     private fun setControlsEnabled(enabled: Boolean) {
-        inputField.isEnabled = enabled
-        speedGroup.isEnabled = enabled
-        brightnessSwitch.isEnabled = enabled
+        val visibility = if (enabled) View.VISIBLE else View.GONE
+        for (id in intArrayOf(R.id.messageInputLayout, R.id.speedLabel, R.id.speedGroup, R.id.switchBrightness)) {
+            findViewById<View>(id).visibility = visibility
+        }
     }
 
     private fun setScreenBrightness(value: Float) {
@@ -190,8 +179,8 @@ class SendActivity : AppCompatActivity() {
     }
 
     private companion object {
-        const val DELAY_SLOW_MS = 300L
-        const val DEFAULT_FRAME_DELAY_MS = 180L
-        const val DELAY_FAST_MS = 120L
+        const val DELAY_SLOW_MS = 350L
+        const val DEFAULT_FRAME_DELAY_MS = 200L
+        const val DELAY_FAST_MS = 130L
     }
 }

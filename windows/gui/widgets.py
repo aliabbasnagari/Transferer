@@ -3,83 +3,40 @@ Custom widgets for Transferer GUI.
 """
 
 from PySide6.QtWidgets import QWidget, QSizePolicy
-from PySide6.QtGui import QPainter, QColor, QPen, QImage, QPixmap
-from PySide6.QtCore import Qt, QRectF, Signal, QSize
+from PySide6.QtGui import QPainter, QColor, QPen, QImage, QPixmap, QPolygonF
+from PySide6.QtCore import Qt, QRect, QRectF, QPointF
+from typing import Optional
 import cv2
 import numpy as np
 
+from core import vision
+
 
 class BitGridWidget(QWidget):
-    """Custom widget that draws the bit grid for sending."""
+    """Shows one protocol frame as a bit grid with its black border."""
 
-    def __init__(self, parent=None, cols: int = 2, rows: int = 4):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.cols = cols
-        self.rows = rows
-        self.bits = [0] * (cols * rows)
-        self.setMinimumSize(200, 200)
+        self.frame: Optional[bytes] = None
+        self.setMinimumSize(300, 300)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setStyleSheet("background-color: #0d1117; border-radius: 8px;")
 
-    def set_grid_size(self, cols: int, rows: int):
-        self.cols = cols
-        self.rows = rows
-        self.bits = [0] * (cols * rows)
-        self.update()
-
-    def set_bits(self, bits: list):
-        self.bits = bits[: self.cols * self.rows]
-        self.update()
-
-    def clear(self):
-        self.bits = [0] * (self.cols * self.rows)
+    def set_frame(self, frame: Optional[bytes]):
+        self.frame = frame
         self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+        # White surround: the camera needs contrast around the black border.
+        painter.fillRect(self.rect(), QColor("#ffffff"))
 
-        w = self.width()
-        h = self.height()
-
-        painter.fillRect(0, 0, w, h, QColor("#0d1117"))
-
-        padding = 24
-        avail_w = w - 2 * padding
-        avail_h = h - 2 * padding
-
-        if avail_w <= 0 or avail_h <= 0:
-            return
-
-        cell_size = min(avail_w / self.cols, avail_h / self.rows)
-        grid_w = cell_size * self.cols
-        grid_h = cell_size * self.rows
-
-        start_x = (w - grid_w) / 2
-        start_y = (h - grid_h) / 2
-
-        for row in range(self.rows):
-            for col in range(self.cols):
-                idx = row * self.cols + col
-                is_black = self.bits[idx] if idx < len(self.bits) else False
-
-                x = start_x + col * cell_size
-                y = start_y + row * cell_size
-
-                color = QColor("#000000") if is_black else QColor("#ffffff")
-                painter.fillRect(QRectF(x, y, cell_size, cell_size), color)
-
-                pen = QPen(QColor("#30363d"), 1.5)
-                painter.setPen(pen)
-                painter.drawRect(QRectF(x, y, cell_size, cell_size))
-
-        border_pen = QPen(QColor("#58a6ff"), 3)
-        painter.setPen(border_pen)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(
-            QRectF(start_x - 4, start_y - 4, grid_w + 8, grid_h + 8), 6, 6
+        picture = vision.render(self.frame, cell=1)
+        cells = picture.shape[0]
+        image = QImage(picture.tobytes(), cells, cells, cells, QImage.Format_Grayscale8)
+        side = (min(self.width(), self.height()) // cells) * cells
+        painter.drawImage(
+            QRect((self.width() - side) // 2, (self.height() - side) // 2, side, side), image
         )
-
         painter.end()
 
 
@@ -108,7 +65,7 @@ class CameraFeedWidget(QWidget):
         self.update()
 
     def set_overlay(self, rects: list, status_text: str = ""):
-        """Set overlay rectangles [(x, y, w, h), ...] and status text."""
+        """Set overlay outlines (each four (x, y) corners) and status text."""
         self._overlay_rects = rects
         self._status_text = status_text
         self.update()
@@ -134,17 +91,12 @@ class CameraFeedWidget(QWidget):
 
             painter.drawPixmap(int(x), int(y), scaled)
 
-            for rect in self._overlay_rects:
-                rx, ry, rw, rh = rect
-                ox = x + rx * scale_x
-                oy = y + ry * scale_y
-                ow = rw * scale_x
-                oh = rh * scale_y
-
-                pen = QPen(QColor("#3fb950"), 2.5)
-                painter.setPen(pen)
+            for corners in self._overlay_rects:
+                painter.setPen(QPen(QColor("#3fb950"), 3))
                 painter.setBrush(Qt.NoBrush)
-                painter.drawRect(QRectF(ox, oy, ow, oh))
+                painter.drawPolygon(QPolygonF(
+                    [QPointF(x + px * scale_x, y + py * scale_y) for px, py in corners]
+                ))
 
             if self._status_text:
                 painter.setPen(QColor("#ffffff"))

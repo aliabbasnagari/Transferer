@@ -1,152 +1,79 @@
 # Transferer - Optical Data Transfer
 
-Bit-by-bit data transfer using camera and screen.
+Send text from one screen to another device's camera. No network, no pairing.
+Android and Windows use the same format, so any combination works.
 
-## How It Works
+## How it works
 
-Transferer sends data by displaying a grid of black/white squares (bits) on one device's screen, which is then read by another device's camera.
+The sender shows a **14×14 grid** of black and white squares inside a solid black
+border on a white background, and loops through numbered frames until you stop it.
 
-- **Black square** = Bit 1
-- **White square** = Bit 0
+The receiver looks for the four corners of the black border, corrects the
+perspective and reads the cells. A frame is accepted only if its CRC32 matches, so:
 
-## Components
-
-### Android App (Send + Receive)
-- **Grid Size:** 2×4 (2 columns, 4 rows = 8 bits per frame)
-- Home screen offers two entry points: **Send** and **Receive**
-- **Send:** shows the bit grid full-screen, with speed (Slow / Normal / Fast),
-  max-brightness toggle, progress and a live byte counter
-- **Receive:** live camera preview with automatic grid detection, torch,
-  lens flip, orientation cycling (upright / 90° / 180° / 270°), manual area
-  selection, and copy / share actions for the decoded message
-
-### Windows App
-- **GUI (`app.py`):** PySide6 app with sender and receiver tabs; the receiver
-  captures the camera feed, detects the grid and decodes it with OpenCV
-- **Standalone scripts:** `receiver.py` (OpenCV receiver) and `sender.py`
-  (PC sender with 3×5 grid) for quick terminal-based use
-
-## Protocol
-
-```
-[SYNC: 0xAA × 6] [START: 0x55] [LENGTH: 1 byte] [DATA: N bytes] [CHECKSUM: 1 byte]
-```
-
-- **SYNC (6 bytes):** 0xAA repeated for synchronization
-- **START (1 byte):** 0x55 delimiter marking start of data
-- **LENGTH (1 byte):** Number of data bytes to follow
-- **DATA (N bytes):** The actual payload
-- **CHECKSUM (1 byte):** Sum of all data bytes (mod 256)
-
-The 1-byte length field caps a message at **255 bytes**.
+- rotation, tilt and mirroring are handled automatically
+- frames may be missed or seen twice; the next pass fills the gaps
+- you can start receiving at any time
+- background clutter cannot produce wrong data
 
 ## Usage
 
-### Android — Send
-1. Open the Transferer app and tap **Send**
-2. Type a message; the byte count updates as you type
-3. Pick a speed (Slow 300ms / Normal 180ms / Fast 120ms per frame) and
-   optionally enable **Max brightness**
-4. Tap **SEND** — the grid starts blinking on screen
-5. Tap **STOP** to end the transmission early
+### Android
+- **Send:** type a message, pick a speed (350 / 200 / 130 ms per frame), tap
+  **SEND**, and tap **STOP** once the receiver reports completion
+- **Receive:** point the camera so the whole grid, border included, is visible.
+  The outline turns green when frames are being read. Then **Copy** or **Share**
 
-### Android — Receive
-1. Open the Transferer app and tap **Receive**
-2. Grant camera access when prompted
-3. Point the camera at a sender's screen; the detected area is highlighted
-4. Use **Torch**, **Flip camera** or **Rotate grid** if the signal is not locking on
-5. Use **Select area** and drag on the preview to decode a fixed region
-6. When complete, **Copy** or **Share** the message, or tap **Scan again**
-
-### Windows GUI
+### Windows
 ```bash
 cd windows
 pip install -r requirements.txt
-python app.py
+python app.py          # GUI with Sender and Receiver tabs
+python sender.py       # standalone sender
+python receiver.py     # standalone receiver (q quit, r reset); optional camera index
 ```
 
-- **Sender** tab: enter text, pick the grid size (2×4 or 3×5) and frame delay
-  (50–500ms), then press **SEND**
-- **Receiver** tab: pick the camera, press **START**, then **Save** the result
+## Protocol
 
-### Windows Receiver (standalone)
-```bash
-cd windows
-python receiver.py
+Each frame is 24 bytes:
+
+```
+[ID: 1] [INDEX: 1] [TOTAL: 1] [LENGTH: 1] [PAYLOAD: 16, zero padded] [CRC32: 4]
 ```
 
-- Point camera at the sender's screen
-- Press 'q' to quit, 'r' to reset
+- **ID:** low byte of the CRC32 of the whole message, checked again after assembly
+- **INDEX / TOTAL:** chunk number and count (up to 255)
+- **CRC32:** over the first 20 bytes, big-endian
 
-### Windows Sender (standalone, optional)
-```bash
-cd windows
-python sender.py
-```
+Bits fill the grid row by row, most significant first; black = 1. The 196 cells are
+XORed with a 16-bit LFSR pattern (seed `0xACE1`, taps `0xB400`) so that no frame is
+mostly one colour. The maximum message is **4080 bytes**; at 200 ms per frame the
+throughput is about 80 bytes per second.
 
-- Enter text and click SEND
-- Point another device's camera at the screen
+Code: `windows/core/protocol.py` and `vision.py`; `FrameCodec.kt` and
+`GridDecoder.kt` on Android.
 
-## Build the Android app
+Version 2 is not compatible with the earlier 2×4 / 3×5 format: update both sides.
 
-With Android Studio: open the `android/` folder and run `app`.
-
-From a terminal (requires a JDK 17+ and the Android SDK):
+## Build and test
 
 ```bash
 cd android
-./gradlew.bat :app:assembleDebug   # Windows
-./gradlew :app:assembleDebug       # Linux/macOS
+./gradlew.bat :app:testDebugUnitTest :app:assembleDebug   # needs JDK 17+ and the Android SDK
+cd ../windows
+python test_protocol.py
 ```
 
-The debug APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`.
-Unit tests (pure-JVM, no device needed):
+The APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`.
+Requirements: Android 8.0+ (API 26); Python 3.8+ with the packages in
+`windows/requirements.txt`.
 
-```bash
-./gradlew :app:testDebugUnitTest
-```
+## Tips
 
-## Requirements
-
-### Android
-- Android 8.0+ (API 26)
-- Camera permission (only requested when opening **Receive**)
-
-### Windows
-- Python 3.8+
-- opencv-python
-- numpy
-- PySide6 (GUI only)
-- Webcam or camera device
-
-## Grid Layout
-
-Bits are read row by row, left to right, top to bottom:
-
-**2×4 Grid (Android):**
-```
-[bit7] [bit6]
-[bit5] [bit4]
-[bit3] [bit2]
-[bit1] [bit0]
-```
-
-**3×5 Grid (PC):**
-```
-[bit14] [bit13] [bit12]
-[bit11] [bit10] [bit9]
-[bit8]  [bit7]  [bit6]
-[bit5]  [bit4]  [bit3]
-[bit2]  [bit1]  [bit0]
-```
-
-## Tips for Best Results
-
-1. **Brightness:** Increase screen brightness on sender
-2. **Distance:** Keep camera 20-50cm from screen
-3. **Lighting:** Avoid direct glare or very dark environments
-4. **Stability:** Keep both devices steady during transfer
-5. **Focus:** Ensure camera is focused on the screen
+- Fit the whole grid and some white around it in view; fill about half the picture
+- Raise the sender's brightness and avoid glare
+- If the outline is blue (found but unreadable), move closer, hold steadier or
+  pick a slower speed
 
 ## License
 

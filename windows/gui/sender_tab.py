@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 
-from core.protocol import encode_message, bytes_to_bits
+from core.protocol import encode_frames
 from .widgets import BitGridWidget
 
 
@@ -21,8 +21,9 @@ class SenderTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.is_sending = False
-        self.all_bits: list = []
-        self.current_bit_index = 0
+        self.frames: list = []
+        self.frame_index = 0
+        self.pass_count = 1
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._animate)
         self._build_ui()
@@ -66,19 +67,6 @@ class SenderTab(QWidget):
         controls_layout = QVBoxLayout(controls_group)
         controls_layout.setSpacing(10)
 
-        grid_row = QHBoxLayout()
-        grid_label = QLabel("Grid size:")
-        grid_label.setStyleSheet("font-weight: 600;")
-        grid_row.addWidget(grid_label)
-
-        self.grid_combo = QComboBox()
-        self.grid_combo.addItem("2x4  (Android - 8 bits/frame)", (2, 4))
-        self.grid_combo.addItem("3x5  (PC - 15 bits/frame)", (3, 5))
-        self.grid_combo.setCurrentIndex(0)
-        grid_row.addWidget(self.grid_combo)
-        grid_row.addStretch()
-        controls_layout.addLayout(grid_row)
-
         speed_row = QHBoxLayout()
         speed_label = QLabel("Speed:")
         speed_label.setStyleSheet("font-weight: 600;")
@@ -86,11 +74,11 @@ class SenderTab(QWidget):
 
         self.speed_slider = QSlider(Qt.Horizontal)
         self.speed_slider.setRange(50, 500)
-        self.speed_slider.setValue(150)
+        self.speed_slider.setValue(200)
         self.speed_slider.setTickInterval(50)
         speed_row.addWidget(self.speed_slider)
 
-        self.speed_value_label = QLabel("150ms")
+        self.speed_value_label = QLabel("200ms")
         self.speed_value_label.setFixedWidth(50)
         self.speed_value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         speed_row.addWidget(self.speed_value_label)
@@ -122,7 +110,7 @@ class SenderTab(QWidget):
         right_panel = QVBoxLayout()
         right_panel.setSpacing(12)
 
-        self.grid_widget = BitGridWidget(cols=2, rows=4)
+        self.grid_widget = BitGridWidget()
         right_panel.addWidget(self.grid_widget, 1)
 
         self.progress_bar = QProgressBar()
@@ -139,12 +127,6 @@ class SenderTab(QWidget):
 
         layout.addLayout(right_panel, 2)
 
-        self.grid_combo.currentIndexChanged.connect(self._on_grid_changed)
-
-    def _on_grid_changed(self, index: int):
-        cols, rows = self.grid_combo.currentData()
-        self.grid_widget.set_grid_size(cols, rows)
-
     def _toggle_sending(self):
         if self.is_sending:
             self._stop_sending()
@@ -152,15 +134,15 @@ class SenderTab(QWidget):
             self._start_sending()
 
     def _start_sending(self):
-        text = self.text_input.toPlainText().strip()
-        if not text:
-            self.status_label.setText("⚠ Enter a message first")
+        text = self.text_input.toPlainText()
+        try:
+            self.frames = encode_frames(text.encode("utf-8"))
+        except ValueError as error:
+            self.status_label.setText(f"⚠ {error}")
             return
 
-        cols, rows = self.grid_combo.currentData()
-        encoded = encode_message(text)
-        self.all_bits = bytes_to_bits(encoded)
-        self.current_bit_index = 0
+        self.frame_index = 0
+        self.pass_count = 1
         self.is_sending = True
 
         self.send_button.setText("⏹  STOP")
@@ -168,10 +150,9 @@ class SenderTab(QWidget):
         self.send_button.style().unpolish(self.send_button)
         self.send_button.style().polish(self.send_button)
         self.text_input.setEnabled(False)
-        self.grid_combo.setEnabled(False)
 
+        self._animate()
         self.timer.start(self.speed_slider.value())
-        self.status_label.setText("Sending...")
 
     def _stop_sending(self):
         self.is_sending = False
@@ -182,17 +163,14 @@ class SenderTab(QWidget):
         self.send_button.style().unpolish(self.send_button)
         self.send_button.style().polish(self.send_button)
         self.text_input.setEnabled(True)
-        self.grid_combo.setEnabled(True)
 
-        self.grid_widget.clear()
-        self.progress_bar.setValue(100)
-        self.progress_bar.setFormat("Complete!")
-        self.status_label.setText("✓ Transfer complete!")
+        self._clear_grid()
+        self.status_label.setText("Stopped")
         self.transfer_complete.emit()
 
     def _clear_grid(self):
         if not self.is_sending:
-            self.grid_widget.clear()
+            self.grid_widget.set_frame(None)
             self.progress_bar.setValue(0)
             self.progress_bar.setFormat("Ready")
             self.status_label.setText("Ready to send")
@@ -200,31 +178,17 @@ class SenderTab(QWidget):
     def _animate(self):
         if not self.is_sending:
             return
+        if self.frame_index >= len(self.frames):
+            self.frame_index = 0
+            self.pass_count += 1
 
-        cols, rows = self.grid_combo.currentData()
-        bits_per_frame = cols * rows
+        self.grid_widget.set_frame(self.frames[self.frame_index])
+        self.frame_index += 1
 
-        frame_bits = []
-        for i in range(bits_per_frame):
-            idx = self.current_bit_index + i
-            if idx < len(self.all_bits):
-                frame_bits.append(self.all_bits[idx])
-            else:
-                frame_bits.append(0)
-
-        self.grid_widget.set_bits(frame_bits)
-
-        total_frames = (len(self.all_bits) + bits_per_frame - 1) // bits_per_frame
-        current_frame = self.current_bit_index // bits_per_frame + 1
-        progress = int((current_frame / total_frames) * 100)
-
+        progress = self.frame_index * 100 // len(self.frames)
         self.progress_bar.setValue(progress)
         self.progress_bar.setFormat(f"{progress}%")
         self.status_label.setText(
-            f"Frame {current_frame}/{total_frames}  •  {progress}%"
+            f"Frame {self.frame_index}/{len(self.frames)}  •  pass {self.pass_count}"
+            "  •  press STOP once the receiver is done"
         )
-
-        self.current_bit_index += bits_per_frame
-
-        if self.current_bit_index >= len(self.all_bits):
-            self._stop_sending()

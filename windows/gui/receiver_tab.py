@@ -2,9 +2,11 @@
 Receiver tab - captures camera feed and decodes optical bit grid.
 """
 
+import sys
+
 import cv2
 import numpy as np
-from typing import Optional, List, Tuple
+from typing import Optional
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -13,14 +15,15 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QTimer, QThread, Signal
 from PySide6.QtGui import QFont
 
-from core.protocol import SYNC_BYTE, SYNC_COUNT, START_DELIMITER
+from core import vision
+from core.protocol import Assembler
 from .widgets import CameraFeedWidget
 
 
 class CameraWorker(QThread):
     """Worker thread for non-blocking camera capture."""
 
-    frame_captured = Signal(object)
+    frame_captured = Signal(object, object)  # image, Detection or None
     error_occurred = Signal(str)
 
     def __init__(self, camera_index: int = 0, parent=None):
@@ -30,7 +33,8 @@ class CameraWorker(QThread):
         self.cap: Optional[cv2.VideoCapture] = None
 
     def run(self):
-        self.cap = cv2.VideoCapture(self.camera_index)
+        backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+        self.cap = cv2.VideoCapture(self.camera_index, backend)
         if not self.cap.isOpened():
             self.error_occurred.emit(f"Cannot open camera {self.camera_index}")
             return
@@ -42,7 +46,8 @@ class CameraWorker(QThread):
         while self._running:
             ret, frame = self.cap.read()
             if ret:
-                self.frame_captured.emit(frame)
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                self.frame_captured.emit(frame, vision.decode(gray))
             else:
                 self.msleep(30)
 
@@ -61,16 +66,7 @@ class ReceiverTab(QWidget):
         self.worker: Optional[CameraWorker] = None
         self.is_capturing = False
 
-        self.grid_cols = 2
-        self.grid_rows = 4
-        self.grid_size = self.grid_cols * self.grid_rows
-
-        self.state = "WAITING"
-        self.sync_count = 0
-        self.bits_buffer = bytearray()
-        self.expected_length = 0
-        self.received_data = b""
-        self.checksum = 0
+        self.assembler = Assembler()
         self.frame_count = 0
 
         self._build_ui()
@@ -108,19 +104,6 @@ class ReceiverTab(QWidget):
         cam_row.addWidget(self.camera_combo)
         controls_layout.addLayout(cam_row)
 
-        grid_row = QHBoxLayout()
-        grid_label = QLabel("Grid size:")
-        grid_label.setStyleSheet("font-weight: 600;")
-        grid_row.addWidget(grid_label)
-
-        self.grid_combo = QComboBox()
-        self.grid_combo.addItem("2x4  (Android)", (2, 4))
-        self.grid_combo.addItem("3x5  (PC)", (3, 5))
-        self.grid_combo.setCurrentIndex(0)
-        grid_row.addWidget(self.grid_combo)
-        grid_row.addStretch()
-        controls_layout.addLayout(grid_row)
-
         left_panel.addWidget(controls_group)
 
         button_row = QHBoxLayout()
@@ -153,7 +136,7 @@ class ReceiverTab(QWidget):
         self.state_label.setStyleSheet("color: #f85149; font-weight: 600; font-size: 14px;")
         status_layout.addWidget(self.state_label)
 
-        self.info_label = QLabel("Frames: 0  •  Sync: 0/6")
+        self.info_label = QLabel("Frames read: 0")
         self.info_label.setObjectName("statusLabel")
         status_layout.addWidget(self.info_label)
 
@@ -189,15 +172,6 @@ class ReceiverTab(QWidget):
 
         layout.addLayout(right_panel, 2)
 
-        self.grid_combo.currentIndexChanged.connect(self._on_grid_changed)
-
-    def _on_grid_changed(self, index: int):
-        cols, rows = self.grid_combo.currentData()
-        self.grid_cols = cols
-        self.grid_rows = rows
-        self.grid_size = cols * rows
-        self._reset()
-
     def _toggle_camera(self):
         if self.is_capturing:
             self._stop_camera()
@@ -217,7 +191,6 @@ class ReceiverTab(QWidget):
         self.start_button.style().unpolish(self.start_button)
         self.start_button.style().polish(self.start_button)
         self.camera_combo.setEnabled(False)
-        self.grid_combo.setEnabled(False)
         self.state_label.setText("⬤  Capturing...")
         self.state_label.setStyleSheet("color: #f0883e; font-weight: 600; font-size: 14px;")
 
@@ -232,7 +205,6 @@ class ReceiverTab(QWidget):
         self.start_button.style().unpolish(self.start_button)
         self.start_button.style().polish(self.start_button)
         self.camera_combo.setEnabled(True)
-        self.grid_combo.setEnabled(True)
         self.camera_feed.set_overlay([], "")
 
     def _on_error(self, message: str):
@@ -240,186 +212,57 @@ class ReceiverTab(QWidget):
         self.state_label.setStyleSheet("color: #f85149; font-weight: 600; font-size: 14px;")
         self._stop_camera()
 
-    def _on_frame(self, frame: np.ndarray):
-        self.frame_count += 1
+    def _on_frame(self, image: np.ndarray, found):
+        if not self.is_capturing:
+            return
+        outlines = []
+        if found is not None:
+            outlines.append(found.corners.tolist())
+            if found.frame is not None:
+                self.frame_count += 1
+                was_complete = self.assembler.complete
+                self.assembler.add(found.frame)
+                if self.assembler.complete and not was_complete:
+                    self._show_result()
 
-        overlay_rects = []
-        status_text = ""
+        self.camera_feed.set_frame(image)
+        self.camera_feed.set_overlay(outlines, self._describe(found)[0])
+        self._update_status(found)
 
-        if self.state == "WAITING":
-            status_text = "Waiting for signal..."
-        elif self.state == "SYNCING":
-            status_text = f"Syncing... ({self.sync_count}/{SYNC_COUNT})"
-        elif self.state == "RECEIVING":
-            received = len(self.received_data)
-            status_text = f"Receiving... ({received}/{self.expected_length})"
-        elif self.state == "COMPLETE":
-            status_text = "✓ Transfer complete!"
-        elif self.state == "ERROR":
-            status_text = "✗ Error - checksum mismatch"
+    def _show_result(self):
+        self.output_text.setPlainText(self.assembler.data.decode("utf-8", errors="replace"))
+        self.save_button.setEnabled(True)
 
-        grid_region, bbox = self._detect_grid(frame)
-        if bbox:
-            overlay_rects.append(bbox)
+    def _describe(self, found=None):
+        if self.assembler.complete:
+            return "✓ Transfer complete!", "#3fb950"
+        if found is not None and found.frame is None:
+            return "Grid found - hold steady / move closer", "#f0883e"
+        if self.assembler.total:
+            return (f"Receiving {self.assembler.received}/{self.assembler.total} frames",
+                    "#58a6ff")
+        return "Waiting for signal...", "#f85149"
 
-        self.camera_feed.set_frame(frame)
-        self.camera_feed.set_overlay(overlay_rects, status_text)
-
-        if grid_region is not None:
-            self._process_grid(grid_region)
-
-        self._update_status()
-
-    def _detect_grid(self, frame: np.ndarray) -> Tuple[Optional[np.ndarray], Optional[Tuple]]:
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        _, thresh = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY)
-        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-        if not contours:
-            return None, None
-
-        largest = max(contours, key=cv2.contourArea)
-        x, y, w, h = cv2.boundingRect(largest)
-
-        if w < 80 or h < 80:
-            return None, None
-
-        aspect = w / h
-        expected = self.grid_cols / self.grid_rows
-        if abs(aspect - expected) > 0.6:
-            return None, None
-
-        return frame[y:y+h, x:x+w], (x, y, w, h)
-
-    def _process_grid(self, grid_region: np.ndarray):
-        cell_h = grid_region.shape[0] // self.grid_rows
-        cell_w = grid_region.shape[1] // self.grid_cols
-
-        bits: List[int] = []
-        for row in range(self.grid_rows):
-            for col in range(self.grid_cols):
-                y1 = row * cell_h + cell_h // 4
-                y2 = (row + 1) * cell_h - cell_h // 4
-                x1 = col * cell_w + cell_w // 4
-                x2 = (col + 1) * cell_w - cell_w // 4
-
-                cell = grid_region[y1:y2, x1:x2]
-                if cell.size == 0:
-                    bits.append(0)
-                    continue
-
-                gray_cell = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
-                avg = np.mean(gray_cell)
-                bits.append(0 if avg > 127 else 1)
-
-        byte_val = 0
-        for i, bit in enumerate(bits[:8]):
-            byte_val = (byte_val << 1) | bit
-
-        self._handle_byte(byte_val)
-
-    def _handle_byte(self, byte_val: int):
-        if self.state == "WAITING":
-            if byte_val == SYNC_BYTE:
-                self.sync_count = 1
-                self.state = "SYNCING"
-
-        elif self.state == "SYNCING":
-            if byte_val == SYNC_BYTE:
-                self.sync_count += 1
-            elif byte_val == START_DELIMITER:
-                self.state = "RECEIVING"
-            else:
-                self.sync_count = 0
-                self.state = "WAITING"
-
-        elif self.state == "RECEIVING":
-            self.bits_buffer.append(byte_val)
-
-            if len(self.bits_buffer) == 1:
-                self.expected_length = byte_val
-            elif len(self.bits_buffer) > 1:
-                data_idx = len(self.bits_buffer) - 2
-                if data_idx < self.expected_length:
-                    self.received_data += bytes([byte_val])
-                else:
-                    self.checksum = byte_val
-                    self._verify()
-
-    def _verify(self):
-        calculated = sum(self.received_data) & 0xFF
-        if calculated == self.checksum:
-            self.state = "COMPLETE"
-            self.save_button.setEnabled(True)
-            try:
-                text = self.received_data.decode("utf-8")
-            except UnicodeDecodeError:
-                text = self.received_data.hex()
-            self.output_text.setPlainText(text)
-        else:
-            self.state = "ERROR"
-
-    def _update_status(self):
-        state_colors = {
-            "WAITING": "#f85149",
-            "SYNCING": "#f0883e",
-            "RECEIVING": "#58a6ff",
-            "COMPLETE": "#3fb950",
-            "ERROR": "#f85149",
-        }
-
-        state_icons = {
-            "WAITING": "⬤",
-            "SYNCING": "◐",
-            "RECEIVING": "◉",
-            "COMPLETE": "✓",
-            "ERROR": "✗",
-        }
-
-        state_texts = {
-            "WAITING": "Waiting for signal...",
-            "SYNCING": "Syncing...",
-            "RECEIVING": "Receiving data...",
-            "COMPLETE": "Transfer complete!",
-            "ERROR": "Error - checksum mismatch",
-        }
-
-        color = state_colors.get(self.state, "#8b949e")
-        icon = state_icons.get(self.state, "⬤")
-        text = state_texts.get(self.state, self.state)
-
-        self.state_label.setText(f"{icon}  {text}")
+    def _update_status(self, found=None):
+        text, color = self._describe(found)
+        self.state_label.setText(f"⬤  {text}")
         self.state_label.setStyleSheet(f"color: {color}; font-weight: 600; font-size: 14px;")
+        self.info_label.setText(f"Frames read: {self.frame_count}")
 
-        self.info_label.setText(
-            f"Frames: {self.frame_count}  •  Sync: {self.sync_count}/{SYNC_COUNT}"
-        )
-
-        if self.state == "RECEIVING" and self.expected_length > 0:
-            progress = int((len(self.received_data) / self.expected_length) * 100)
-            self.progress_bar.setValue(progress)
-            self.progress_bar.setFormat(f"{progress}%")
-        elif self.state == "COMPLETE":
-            self.progress_bar.setValue(100)
-            self.progress_bar.setFormat("100%")
-        else:
-            self.progress_bar.setValue(0)
-            self.progress_bar.setFormat("0%")
+        total = self.assembler.total
+        progress = self.assembler.received * 100 // total if total else 0
+        self.progress_bar.setValue(progress)
+        self.progress_bar.setFormat(f"{progress}%")
 
     def _reset(self):
-        self.state = "WAITING"
-        self.sync_count = 0
-        self.bits_buffer = bytearray()
-        self.expected_length = 0
-        self.received_data = b""
-        self.checksum = 0
+        self.assembler.reset()
         self.frame_count = 0
         self.output_text.clear()
         self.save_button.setEnabled(False)
         self._update_status()
 
     def _save_data(self):
-        if not self.received_data:
+        if not self.assembler.complete:
             return
 
         filepath, _ = QFileDialog.getSaveFileName(
@@ -429,7 +272,7 @@ class ReceiverTab(QWidget):
         if filepath:
             try:
                 with open(filepath, "wb") as f:
-                    f.write(self.received_data)
+                    f.write(self.assembler.data)
                 self.state_label.setText(f"✓ Saved to {filepath}")
                 self.state_label.setStyleSheet("color: #3fb950; font-weight: 600; font-size: 14px;")
             except Exception as e:

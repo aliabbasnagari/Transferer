@@ -4,15 +4,12 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
-import kotlin.math.min
 
 /**
- * Draws the bit grid that is shown on screen while transmitting.
- * Cells are pure black (bit 1) and pure white (bit 0) so a camera can read them.
+ * Draws one protocol frame: a square bit grid with a solid black border on white.
+ * The white surround matters, the receiver needs contrast around the border.
  */
 class BitGridView @JvmOverloads constructor(
     context: Context,
@@ -20,103 +17,47 @@ class BitGridView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
-    var cols: Int = GridDecoder.COLS
-        set(value) {
-            field = value.coerceAtLeast(1)
-            rebuild()
-        }
+    private var cells: BooleanArray? = null
+    private val paint = Paint()
 
-    var rows: Int = GridDecoder.ROWS
-        set(value) {
-            field = value.coerceAtLeast(1)
-            rebuild()
-        }
-
-    private var bitGrid: Array<BooleanArray> = Array(GridDecoder.ROWS) { BooleanArray(GridDecoder.COLS) }
-
-    private fun rebuild() {
-        bitGrid = Array(rows) { BooleanArray(cols) }
-    }
-
-    private val cellPaint = Paint().apply { style = Paint.Style.FILL }
-    private val borderPaint = Paint().apply {
-        color = Color.argb(60, 128, 128, 128)
-        style = Paint.Style.STROKE
-        strokeWidth = 2f
-    }
-    private val gridBorderPaint = Paint().apply {
-        color = Color.WHITE
-        style = Paint.Style.STROKE
-        strokeWidth = 6f
-    }
-    private val gridBounds = RectF()
-
-    /** Neutral checkerboard shown while nothing is being transmitted. */
-    fun idle() {
-        for (row in 0 until rows) {
-            for (col in 0 until cols) {
-                bitGrid[row][col] = (row + col) % 2 == 0
-            }
-        }
+    /** Shows [frame], or a neutral checkerboard when null. */
+    fun setFrame(frame: ByteArray?) {
+        cells = frame?.let { FrameCodec.frameToCells(it) }
         invalidate()
     }
 
-    fun setBitGrid(grid: Array<BooleanArray>) {
-        bitGrid = grid
-        invalidate()
-    }
-
-    fun setByte(byte: Byte) {
-        for (row in 0 until rows) {
-            for (col in 0 until cols) {
-                val bitIndex = row * cols + col
-                val bitPosition = 7 - bitIndex
-                bitGrid[row][col] = bitIndex < 8 && ((byte.toInt() shr bitPosition) and 1) == 1
-            }
-        }
-        invalidate()
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        setMeasuredDimension(width, width)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        canvas.drawColor(Color.WHITE)
 
-        val padding = 12f * resources.displayMetrics.density
+        // Whole pixels per cell, plus one white cell of quiet zone on every side.
+        val size = minOf(width, height) / (FrameCodec.TOTAL + 2)
+        val left = (width - size * FrameCodec.TOTAL) / 2
+        val top = (height - size * FrameCodec.TOTAL) / 2
 
-        val availableWidth = width - 2 * padding
-        val availableHeight = height - 2 * padding
-        if (availableWidth <= 0 || availableHeight <= 0) return
-
-        val cellSize = min(availableWidth / cols, availableHeight / rows)
-        val gridWidth = cellSize * cols
-        val gridHeight = cellSize * rows
-
-        val startX = (width - gridWidth) / 2f
-        val startY = (height - gridHeight) / 2f
-
-        for (row in 0 until rows) {
-            for (col in 0 until cols) {
-                val left = startX + col * cellSize
-                val top = startY + row * cellSize
-                val rect = Rect(
-                    left.toInt(),
-                    top.toInt(),
-                    (left + cellSize).toInt(),
-                    (top + cellSize).toInt()
-                )
-
-                cellPaint.color = if (bitGrid[row][col]) Color.BLACK else Color.WHITE
-                canvas.drawRect(rect, cellPaint)
-                canvas.drawRect(rect, borderPaint)
-            }
+        fun fill(col: Int, row: Int, span: Int, color: Int) {
+            paint.color = color
+            canvas.drawRect(
+                (left + col * size).toFloat(),
+                (top + row * size).toFloat(),
+                (left + (col + span) * size).toFloat(),
+                (top + (row + span) * size).toFloat(),
+                paint
+            )
         }
 
-        gridBounds.set(startX, startY, startX + gridWidth, startY + gridHeight)
-        gridBorderPaint.strokeWidth = cellSize * FRAME_RATIO
-        canvas.drawRoundRect(gridBounds, cellSize * FRAME_RATIO, cellSize * FRAME_RATIO, gridBorderPaint)
-    }
-
-    private companion object {
-        /** Frame thickness relative to a cell, thick enough to survive camera downscaling. */
-        const val FRAME_RATIO = 0.07f
+        fill(0, 0, FrameCodec.TOTAL, Color.BLACK)
+        fill(1, 1, FrameCodec.GRID, Color.WHITE)
+        for (row in 0 until FrameCodec.GRID) {
+            for (col in 0 until FrameCodec.GRID) {
+                val black = cells?.get(row * FrameCodec.GRID + col) ?: ((row + col) % 2 == 0)
+                if (black) fill(col + 1, row + 1, 1, Color.BLACK)
+            }
+        }
     }
 }

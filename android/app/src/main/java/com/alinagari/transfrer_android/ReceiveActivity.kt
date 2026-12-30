@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.util.Log
+import android.util.Size
+import android.view.View
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +19,9 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -28,6 +34,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class ReceiveActivity : AppCompatActivity() {
 
@@ -41,14 +48,14 @@ class ReceiveActivity : AppCompatActivity() {
     private lateinit var receivedText: TextView
     private lateinit var torchButton: MaterialButton
 
-    private val receiver = BitGridReceiver()
-    private val stabilizer = ByteStabilizer()
+    private val assembler = Assembler()
+    private val extractor = LumaFrameExtractor()
+    private val decoder = GridDecoder()
 
-    private var orientation = GridDecoder.Orientation.NORMAL
-    private var manualRegion: GridDecoder.Region? = null
-    private var lastFrame: LumaFrameExtractor.Frame? = null
-    private var lastAnalysisMs = 0L
-    private var lastOverlayMs = 0L
+    /** UI-thread state describing the latest camera frame. */
+    private var gridSeenAtMs = 0L
+    private var gridReadable = false
+    private var framesRead = 0
     private var startedAtMs = System.currentTimeMillis()
 
     private var camera: Camera? = null
@@ -86,25 +93,7 @@ class ReceiveActivity : AppCompatActivity() {
 
         applyInsets()
 
-        overlay.onRegionSelected = { rect ->
-            val frame = lastFrame
-            if (frame != null) {
-                manualRegion = toLumaRegion(rect, frame)
-                if (manualRegion == null) {
-                    Toast.makeText(this, R.string.receive_drag_hint, Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
         findViewById<MaterialButton>(R.id.btnBack).setOnClickListener { finish() }
-
-        findViewById<MaterialButton>(R.id.btnRotate).setOnClickListener {
-            orientation = orientation.next()
-            restartScan()
-            Toast.makeText(this, orientationLabel(), Toast.LENGTH_SHORT).show()
-        }
-
-        findViewById<MaterialButton>(R.id.btnSelectArea).setOnClickListener { toggleManualMode() }
 
         torchButton.setOnClickListener { toggleTorch() }
 
@@ -115,7 +104,7 @@ class ReceiveActivity : AppCompatActivity() {
                 CameraSelector.LENS_FACING_BACK
             }
             torchOn = false
-            restartScan()
+            overlay.show(null, false)
             bindCamera()
         }
 
@@ -173,11 +162,29 @@ class ReceiveActivity : AppCompatActivity() {
         val provider = cameraProvider ?: return
         provider.unbindAll()
 
-        val preview = Preview.Builder().build().apply {
-            surfaceProvider = previewView.surfaceProvider
-        }
+        // Both streams use 16:9 so that analysed pixels line up with the preview.
+        val preview = Preview.Builder()
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .build()
+            )
+            .build()
+            .apply { surfaceProvider = previewView.surfaceProvider }
 
+        // The default analysis size (640x480) is too coarse for a 16x16 grid.
         val analysis = ImageAnalysis.Builder()
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1280, 720),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+            )
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
             .build()
@@ -197,177 +204,82 @@ class ReceiveActivity : AppCompatActivity() {
             if (camera?.cameraInfo?.hasFlashUnit() == true) android.view.View.VISIBLE else android.view.View.GONE
         torchOn = false
         torchButton.setIconResource(R.drawable.ic_flash_off)
+        reduceExposure()
+    }
+
+    /** A lit screen easily blooms; about one stop less keeps the cells separate. */
+    private fun reduceExposure() {
+        val camera = camera ?: return
+        val state = camera.cameraInfo.exposureState
+        if (!state.isExposureCompensationSupported) return
+        val index = (-1f / state.exposureCompensationStep.toFloat()).roundToInt()
+        camera.cameraControl.setExposureCompensationIndex(
+            index.coerceIn(state.exposureCompensationRange.lower, state.exposureCompensationRange.upper)
+        )
     }
 
     private fun onFrame(proxy: ImageProxy) {
         try {
-            val now = System.currentTimeMillis()
-            if (now - lastAnalysisMs < ANALYZE_INTERVAL_MS) return
-            if (receiver.state == BitGridReceiver.State.COMPLETE) return
-            lastAnalysisMs = now
-
-            val frame = LumaFrameExtractor.extract(proxy) ?: return
-            lastFrame = frame
-            processFrame(frame, now)
+            if (assembler.data != null) return
+            val frame = extractor.extract(proxy) ?: return
+            val found = decoder.decode(frame.luma, frame.width, frame.height)
+            found?.frame?.let { assembler.add(it) }
+            val width = frame.width
+            val height = frame.height
+            runOnUiThread { onDetection(found, width, height) }
         } catch (e: Exception) {
             // A dropped or malformed frame must never kill the analysis stream.
+            Log.w(TAG, "Frame skipped", e)
         } finally {
             proxy.close()
         }
     }
 
-    private fun processFrame(frame: LumaFrameExtractor.Frame, now: Long) {
-        val decoded = GridDecoder.decodeFrame(
-            luma = frame.luma,
-            width = frame.width,
-            height = frame.height,
-            orientation = orientation,
-            manualRegion = manualRegion
-        )
-
-        if (decoded == null) {
-            if (now - lastOverlayMs > OVERLAY_INTERVAL_MS) {
-                lastOverlayMs = now
-                runOnUiThread {
-                    overlay.highlight = false
-                    overlay.regionInView = null
-                }
-            }
-            return
+    private fun onDetection(found: GridDecoder.Detection?, width: Int, height: Int) {
+        val now = System.currentTimeMillis()
+        if (found != null) {
+            gridSeenAtMs = now
+            gridReadable = found.frame != null
+            if (gridReadable) framesRead++
+            overlay.show(toViewCorners(found.corners, width, height), gridReadable)
+        } else if (now - gridSeenAtMs > OVERLAY_HOLD_MS) {
+            overlay.show(null, false)
         }
-
-        if (now - lastOverlayMs > OVERLAY_INTERVAL_MS) {
-            lastOverlayMs = now
-            val rect = toViewRect(decoded.region, frame)
-            runOnUiThread {
-                overlay.regionInView = rect
-                overlay.highlight = true
-            }
-        }
-
-        val committed = stabilizer.accept(decoded.byte, now) ?: return
-        receiver.accept(committed, now)
-        receiver.watchdog(now)
-
-        runOnUiThread { updateUi() }
-    }
-
-    private fun updateUi() {
-        val snapshot = receiver.snapshot()
-
-        when (snapshot.state) {
-            BitGridReceiver.State.WAITING -> {
-                statusPanel.visibility = android.view.View.VISIBLE
-                resultPanel.visibility = android.view.View.GONE
-                statusText.setText(R.string.receive_status_waiting)
-                progressBar.progress = 0
-                metaText.text = noSignalHint(snapshot)
-            }
-
-            BitGridReceiver.State.SYNCING -> {
-                statusPanel.visibility = android.view.View.VISIBLE
-                resultPanel.visibility = android.view.View.GONE
-                statusText.text = getString(
-                    R.string.receive_status_syncing,
-                    snapshot.syncCount,
-                    TransferProtocol.SYNC_COUNT
-                )
-                progressBar.progress = snapshot.syncCount * 100 / TransferProtocol.SYNC_COUNT
-                metaText.text = metaLine(snapshot)
-            }
-
-            BitGridReceiver.State.HEADER,
-            BitGridReceiver.State.PAYLOAD -> {
-                statusPanel.visibility = android.view.View.VISIBLE
-                resultPanel.visibility = android.view.View.GONE
-                statusText.text = getString(
-                    R.string.receive_status_receiving,
-                    snapshot.receivedBytes,
-                    snapshot.expectedBytes
-                )
-                progressBar.progress = if (snapshot.expectedBytes == 0) {
-                    0
-                } else {
-                    snapshot.receivedBytes * 100 / snapshot.expectedBytes
-                }
-                metaText.text = metaLine(snapshot)
-            }
-
-            BitGridReceiver.State.CHECKSUM -> {
-                statusText.setText(R.string.receive_status_verifying)
-                progressBar.isIndeterminate = true
-                metaText.text = metaLine(snapshot)
-            }
-
-            BitGridReceiver.State.COMPLETE -> {
-                progressBar.isIndeterminate = false
-                progressBar.progress = 100
-                receivedText.text = String(snapshot.data, Charsets.UTF_8)
-                statusPanel.visibility = android.view.View.GONE
-                resultPanel.visibility = android.view.View.VISIBLE
-            }
-
-            BitGridReceiver.State.ERROR -> {
-                progressBar.isIndeterminate = false
-                progressBar.progress = 0
-                statusPanel.visibility = android.view.View.VISIBLE
-                resultPanel.visibility = android.view.View.GONE
-                statusText.setText(R.string.receive_status_error)
-                metaText.setText(R.string.receive_checksum_error)
-            }
-        }
-    }
-
-    private fun noSignalHint(snapshot: BitGridReceiver.Snapshot): String {
-        val idleMs = System.currentTimeMillis() - startedAtMs
-        return if (snapshot.frames == 0 && idleMs > NO_SIGNAL_HINT_MS) {
-            getString(R.string.receive_no_signal_hint)
-        } else {
-            metaLine(snapshot)
-        }
-    }
-
-    private fun metaLine(snapshot: BitGridReceiver.Snapshot): String {
-        return getString(R.string.receive_frames, snapshot.frames) + " · " + orientationLabel()
-    }
-
-    private fun orientationLabel(): String = when (orientation) {
-        GridDecoder.Orientation.NORMAL -> getString(R.string.orientation_normal)
-        GridDecoder.Orientation.ROT90 -> getString(R.string.orientation_rot90)
-        GridDecoder.Orientation.ROT180 -> getString(R.string.orientation_rot180)
-        GridDecoder.Orientation.ROT270 -> getString(R.string.orientation_rot270)
-    }
-
-    private fun restartScan() {
-        receiver.reset()
-        stabilizer.reset()
-        startedAtMs = System.currentTimeMillis()
-        progressBar.isIndeterminate = false
-        progressBar.progress = 0
-        resultPanel.visibility = android.view.View.GONE
-        statusPanel.visibility = android.view.View.VISIBLE
         updateUi()
     }
 
-    private fun toggleManualMode() {
-        val enable = !overlay.manualMode
-        overlay.manualMode = enable
-        if (!enable) {
-            manualRegion = null
-            overlay.regionInView = null
-            overlay.highlight = false
-        } else {
-            Toast.makeText(this, R.string.receive_drag_hint, Toast.LENGTH_LONG).show()
+    private fun updateUi() {
+        val message = assembler.data
+        statusPanel.visibility = if (message == null) View.VISIBLE else View.GONE
+        resultPanel.visibility = if (message == null) View.GONE else View.VISIBLE
+        if (message != null) {
+            receivedText.text = String(message, Charsets.UTF_8)
+            overlay.show(null, false)
+            return
         }
-        updateSelectAreaIcon(enable)
+
+        val now = System.currentTimeMillis()
+        val total = assembler.total
+        val gridVisible = now - gridSeenAtMs <= OVERLAY_HOLD_MS
+        statusText.text = when {
+            gridVisible && !gridReadable -> getString(R.string.receive_status_unreadable)
+            total > 0 -> getString(R.string.receive_status_receiving, assembler.received, total)
+            else -> getString(R.string.receive_status_waiting)
+        }
+        progressBar.progress = if (total == 0) 0 else assembler.received * 100 / total
+        metaText.text = if (framesRead == 0 && !gridVisible && now - startedAtMs > NO_SIGNAL_HINT_MS) {
+            getString(R.string.receive_no_signal_hint)
+        } else {
+            getString(R.string.receive_frames, framesRead)
+        }
     }
 
-    private fun updateSelectAreaIcon(active: Boolean) {
-        val button = findViewById<MaterialButton>(R.id.btnSelectArea)
-        button.iconTint = ContextCompat.getColorStateList(
-            this,
-            if (active) R.color.success else R.color.text_primary
-        )
+    private fun restartScan() {
+        assembler.reset()
+        framesRead = 0
+        startedAtMs = System.currentTimeMillis()
+        overlay.show(null, false)
+        updateUi()
     }
 
     private fun toggleTorch() {
@@ -384,7 +296,7 @@ class ReceiveActivity : AppCompatActivity() {
         val text = receivedText.text.toString()
         if (text.isEmpty()) return
         val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.primaryClip = ClipData.newPlainText(getString(R.string.app_name), text)
+        clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.app_name), text))
         Toast.makeText(this, R.string.copy, Toast.LENGTH_SHORT).show()
     }
 
@@ -398,44 +310,23 @@ class ReceiveActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(intent, getString(R.string.share)))
     }
 
-    /** Camera image coordinates (display orientation) to view coordinates. */
-    private fun toViewRect(region: GridDecoder.Region, frame: LumaFrameExtractor.Frame): android.graphics.Rect {
-        val (scale, offsetX, offsetY) = previewMapping(frame)
-        val scaleX = scale * frame.width / frame.displayWidth.toFloat()
-        val scaleY = scale * frame.height / frame.displayHeight.toFloat()
-        return android.graphics.Rect(
-            (offsetX + region.left * scaleX).toInt(),
-            (offsetY + region.top * scaleY).toInt(),
-            (offsetX + region.right * scaleX).toInt(),
-            (offsetY + region.bottom * scaleY).toInt()
-        )
-    }
-
-    /** View coordinates back to the downscaled luminance grid used by [GridDecoder]. */
-    private fun toLumaRegion(
-        rect: android.graphics.Rect,
-        frame: LumaFrameExtractor.Frame
-    ): GridDecoder.Region? {
-        val (scale, offsetX, offsetY) = previewMapping(frame)
-        if (scale <= 0f) return null
-        val scaleX = frame.displayWidth.toFloat() / (scale * frame.width)
-        val scaleY = frame.displayHeight.toFloat() / (scale * frame.height)
-
-        val left = (((rect.left - offsetX) * scaleX).toInt()).coerceIn(0, frame.width - 1)
-        val top = (((rect.top - offsetY) * scaleY).toInt()).coerceIn(0, frame.height - 1)
-        val right = (((rect.right - offsetX) * scaleX).toInt()).coerceIn(left + 1, frame.width)
-        val bottom = (((rect.bottom - offsetY) * scaleY).toInt()).coerceIn(top + 1, frame.height)
-        return GridDecoder.Region(left, top, right - left, bottom - top)
-    }
-
-    private fun previewMapping(frame: LumaFrameExtractor.Frame): Triple<Float, Float, Float> {
+    /** Analysed image pixels to view coordinates of the FIT_CENTER preview. */
+    private fun toViewCorners(corners: FloatArray, width: Int, height: Int): FloatArray {
         val viewWidth = previewView.width.toFloat()
         val viewHeight = previewView.height.toFloat()
-        if (viewWidth <= 0f || viewHeight <= 0f) return Triple(1f, 0f, 0f)
-        val scale = min(viewWidth / frame.displayWidth, viewHeight / frame.displayHeight)
-        val offsetX = (viewWidth - frame.displayWidth * scale) / 2f
-        val offsetY = (viewHeight - frame.displayHeight * scale) / 2f
-        return Triple(scale, offsetX, offsetY)
+        val scale = min(viewWidth / width, viewHeight / height)
+        val offsetX = (viewWidth - width * scale) / 2f
+        val offsetY = (viewHeight - height * scale) / 2f
+        // The front preview is shown mirrored while the analysed image is not.
+        val mirrored = lensFacing == CameraSelector.LENS_FACING_FRONT
+        return FloatArray(corners.size) { i ->
+            if (i % 2 == 0) {
+                val x = if (mirrored) width - corners[i] else corners[i]
+                offsetX + x * scale
+            } else {
+                offsetY + corners[i] * scale
+            }
+        }
     }
 
     private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
@@ -448,8 +339,8 @@ class ReceiveActivity : AppCompatActivity() {
     }
 
     private companion object {
-        const val ANALYZE_INTERVAL_MS = 35L
-        const val OVERLAY_INTERVAL_MS = 100L
+        const val TAG = "ReceiveActivity"
+        const val OVERLAY_HOLD_MS = 500L
         const val NO_SIGNAL_HINT_MS = 5000L
     }
 }
