@@ -63,9 +63,6 @@
                 android:hint="@string/send_message_label"
                 app:boxStrokeColor="@color/primary"
                 app:boxStrokeWidth="1dp"
-                app:counterEnabled="true"
-                app:counterMaxLength="4080"
-                app:counterTextColor="@color/text_disabled"
                 app:endIconMode="clear_text"
                 app:hintTextColor="@color/primary">
 
@@ -80,6 +77,73 @@
                     android:textColor="@color/text_primary"
                     android:textColorHint="@color/text_disabled" />
             </com.google.android.material.textfield.TextInputLayout>
+
+            <LinearLayout
+                android:id="@+id/fileRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/fileName"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="middle"
+                    android:maxLines="2"
+                    android:textColor="@color/text_primary"
+                    android:textSize="16sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRemoveFile"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/send_remove_file"
+                    android:textColor="@color/primary" />
+            </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnPickFile"
+                style="@style/Widget.Transfrer.TonalButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/send_pick_file" />
+
+            <TextView
+                android:id="@+id/gridLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/send_grid_label"
+                android:textAppearance="@style/TextAppearance.Transfr.Section" />
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/gridGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                app:selectionRequired="true"
+                app:singleSelection="true">
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipStandard"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="@string/send_grid_standard" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipDense"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/send_grid_dense" />
+            </com.google.android.material.chip.ChipGroup>
 
             <TextView
                 android:id="@+id/speedLabel"

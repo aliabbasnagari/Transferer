@@ -36,12 +36,14 @@ class GridDecoder {
         for (pass in 0..1) {
             if (pass == 0) markLocallyDark(luma, width, height) else markGloballyDark(luma, width, height)
             for (candidate in findCandidates(width, height)) {
-                val values = sampleCells(luma, width, height, candidate.corners) ?: continue
-                val level = otsu(values)
-                if (!hasBorder(values, level)) continue
-                val frame = read(values, level)
-                if (frame != null) return Detection(candidate.corners, frame)
-                if (unreadable == null) unreadable = Detection(candidate.corners, null)
+                for (grid in FrameCodec.GRIDS) {
+                    val values = sampleCells(luma, width, height, candidate.corners, grid + 2) ?: continue
+                    val level = otsu(values)
+                    if (!hasBorder(values, level, grid + 2)) continue
+                    val frame = read(values, level, grid)
+                    if (frame != null) return Detection(candidate.corners, frame)
+                    if (unreadable == null) unreadable = Detection(candidate.corners, null)
+                }
             }
         }
         return unreadable
@@ -180,21 +182,23 @@ class GridDecoder {
     }
 
     /** Mean brightness of every cell after mapping the unit square onto [q]. */
-    private fun sampleCells(luma: IntArray, width: Int, height: Int, q: FloatArray): IntArray? {
+    private fun sampleCells(
+        luma: IntArray, width: Int, height: Int, q: FloatArray, total: Int
+    ): IntArray? {
         val h = homography(q) ?: return null
-        val values = IntArray(FrameCodec.TOTAL * FrameCodec.TOTAL)
-        for (row in 0 until FrameCodec.TOTAL) {
-            for (col in 0 until FrameCodec.TOTAL) {
+        val values = IntArray(total * total)
+        for (row in 0 until total) {
+            for (col in 0 until total) {
                 var sum = 0
                 for (offset in SAMPLE_OFFSETS) {
-                    val u = (col + offset[0]) / FrameCodec.TOTAL
-                    val v = (row + offset[1]) / FrameCodec.TOTAL
+                    val u = (col + offset[0]) / total
+                    val v = (row + offset[1]) / total
                     val w = h[6] * u + h[7] * v + 1f
                     val x = ((h[0] * u + h[1] * v + h[2]) / w).toInt().coerceIn(0, width - 1)
                     val y = ((h[3] * u + h[4] * v + h[5]) / w).toInt().coerceIn(0, height - 1)
                     sum += luma[y * width + x]
                 }
-                values[row * FrameCodec.TOTAL + col] = sum / SAMPLE_OFFSETS.size
+                values[row * total + col] = sum / SAMPLE_OFFSETS.size
             }
         }
         return values
@@ -219,14 +223,17 @@ class GridDecoder {
         )
     }
 
-    private fun isRing(row: Int, col: Int) =
-        row == 0 || col == 0 || row == FrameCodec.TOTAL - 1 || col == FrameCodec.TOTAL - 1
+    private fun isRing(index: Int, total: Int): Boolean {
+        val row = index / total
+        val col = index % total
+        return row == 0 || col == 0 || row == total - 1 || col == total - 1
+    }
 
-    private fun hasBorder(values: IntArray, level: Int): Boolean {
+    private fun hasBorder(values: IntArray, level: Int, total: Int): Boolean {
         var ring = 0
         var black = 0
         for (i in values.indices) {
-            if (!isRing(i / FrameCodec.TOTAL, i % FrameCodec.TOTAL)) continue
+            if (!isRing(i, total)) continue
             ring++
             if (values[i] <= level) black++
         }
@@ -234,12 +241,10 @@ class GridDecoder {
     }
 
     /** Tries both thresholds in all eight orientations; the CRC picks the right one. */
-    private fun read(values: IntArray, level: Int): ByteArray? {
-        val grid = FrameCodec.GRID
-        val data = IntArray(grid * grid) {
-            values[(it / grid + 1) * FrameCodec.TOTAL + it % grid + 1]
-        }
-        val ring = values.filterIndexed { i, _ -> isRing(i / FrameCodec.TOTAL, i % FrameCodec.TOTAL) }.sorted()
+    private fun read(values: IntArray, level: Int, grid: Int): ByteArray? {
+        val total = grid + 2
+        val data = IntArray(grid * grid) { values[(it / grid + 1) * total + it % grid + 1] }
+        val ring = values.filterIndexed { i, _ -> isRing(i, total) }.sorted()
         val white = data.sortedArray()[data.size * 9 / 10]
         val cells = BooleanArray(grid * grid)
 
@@ -253,7 +258,7 @@ class GridDecoder {
                         cells[row * grid + col] = data[r * grid + c] <= threshold
                     }
                 }
-                val frame = FrameCodec.cellsToFrame(cells)
+                val frame = FrameCodec.cellsToFrame(cells, grid)
                 if (FrameCodec.isValidFrame(frame)) return frame
             }
         }
@@ -296,7 +301,7 @@ class GridDecoder {
 
     private companion object {
         /** A grid needs at least three pixels per cell. */
-        const val MIN_SIDE = FrameCodec.TOTAL * 3
+        const val MIN_SIDE = (FrameCodec.STANDARD + 2) * 3
         const val MAX_CANDIDATES = 8
         const val LOCAL_OFFSET = 10
 

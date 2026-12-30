@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.util.Size
@@ -35,6 +36,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.concurrent.thread
 
 class ReceiveActivity : AppCompatActivity() {
 
@@ -49,6 +51,12 @@ class ReceiveActivity : AppCompatActivity() {
     private lateinit var torchButton: MaterialButton
 
     private val assembler = Assembler()
+    private var content: FrameCodec.Content? = null
+
+    private val createDocument =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            if (uri != null) saveTo(uri)
+        }
     private val extractor = LumaFrameExtractor()
     private val decoder = GridDecoder()
 
@@ -110,6 +118,9 @@ class ReceiveActivity : AppCompatActivity() {
 
         findViewById<MaterialButton>(R.id.btnCopy).setOnClickListener { copyResult() }
         findViewById<MaterialButton>(R.id.btnShare).setOnClickListener { shareResult() }
+        findViewById<MaterialButton>(R.id.btnSave).setOnClickListener {
+            content?.name?.let { createDocument.launch(it) }
+        }
         findViewById<MaterialButton>(R.id.btnScanAgain).setOnClickListener { restartScan() }
 
         updateUi()
@@ -253,7 +264,7 @@ class ReceiveActivity : AppCompatActivity() {
         statusPanel.visibility = if (message == null) View.VISIBLE else View.GONE
         resultPanel.visibility = if (message == null) View.GONE else View.VISIBLE
         if (message != null) {
-            receivedText.text = String(message, Charsets.UTF_8)
+            if (content == null) showResult(FrameCodec.unpack(message))
             overlay.show(null, false)
             return
         }
@@ -274,7 +285,35 @@ class ReceiveActivity : AppCompatActivity() {
         }
     }
 
+    private fun showResult(result: FrameCodec.Content) {
+        content = result
+        val name = result.name
+        receivedText.text = if (name == null) {
+            String(result.data, Charsets.UTF_8)
+        } else {
+            getString(R.string.receive_file_summary, name, result.data.size)
+        }
+        val textVisibility = if (name == null) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.btnCopy).visibility = textVisibility
+        findViewById<View>(R.id.btnShare).visibility = textVisibility
+        findViewById<View>(R.id.btnSave).visibility = if (name == null) View.GONE else View.VISIBLE
+    }
+
+    private fun saveTo(uri: Uri) {
+        val data = content?.data ?: return
+        thread {
+            val saved = runCatching {
+                contentResolver.openOutputStream(uri)!!.use { it.write(data) }
+            }.isSuccess
+            runOnUiThread {
+                val message = if (saved) R.string.receive_saved else R.string.receive_save_failed
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun restartScan() {
+        content = null
         assembler.reset()
         framesRead = 0
         startedAtMs = System.currentTimeMillis()

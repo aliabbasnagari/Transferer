@@ -18,10 +18,12 @@ class BitGridView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private var cells: BooleanArray? = null
+    private var grid = FrameCodec.STANDARD
     private val paint = Paint()
 
     /** Shows [frame], or a neutral checkerboard when null. */
     fun setFrame(frame: ByteArray?) {
+        grid = frame?.let { FrameCodec.gridOf(it) } ?: FrameCodec.STANDARD
         cells = frame?.let { FrameCodec.frameToCells(it) }
         invalidate()
     }
@@ -36,9 +38,10 @@ class BitGridView @JvmOverloads constructor(
         canvas.drawColor(Color.WHITE)
 
         // Whole pixels per cell, plus one white cell of quiet zone on every side.
-        val size = minOf(width, height) / (FrameCodec.TOTAL + 2)
-        val left = (width - size * FrameCodec.TOTAL) / 2
-        val top = (height - size * FrameCodec.TOTAL) / 2
+        val total = grid + 2
+        val size = minOf(width, height) / (total + 2)
+        val left = (width - size * total) / 2
+        val top = (height - size * total) / 2
 
         fun fill(col: Int, row: Int, span: Int, color: Int) {
             paint.color = color
@@ -51,11 +54,11 @@ class BitGridView @JvmOverloads constructor(
             )
         }
 
-        fill(0, 0, FrameCodec.TOTAL, Color.BLACK)
-        fill(1, 1, FrameCodec.GRID, Color.WHITE)
-        for (row in 0 until FrameCodec.GRID) {
-            for (col in 0 until FrameCodec.GRID) {
-                val black = cells?.get(row * FrameCodec.GRID + col) ?: ((row + col) % 2 == 0)
+        fill(0, 0, total, Color.BLACK)
+        fill(1, 1, grid, Color.WHITE)
+        for (row in 0 until grid) {
+            for (col in 0 until grid) {
+                val black = cells?.get(row * grid + col) ?: ((row + col) % 2 == 0)
                 if (black) fill(col + 1, row + 1, 1, Color.BLACK)
             }
         }
