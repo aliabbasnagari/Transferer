@@ -7,11 +7,12 @@ import cv2
 import numpy as np
 
 from core import vision
-from core.protocol import Assembler, encode_frames, MAX_MESSAGE_BYTES
+from core.protocol import (
+    Assembler, DENSE, GRIDS, MAX_CONTENT_BYTES, STANDARD,
+    encode_frames, pack_file, pack_text, payload_size, safe_name, unpack,
+)
 
 # Same vector as FrameCodecTest.kt: keeps the Python and Android formats identical.
-VECTOR_MESSAGE = b"Transferer v2"
-VECTOR_FRAME = encode_frames(VECTOR_MESSAGE)[0].hex()
 
 
 def photograph(picture, rng, angle=None, mirror=False):
@@ -50,45 +51,64 @@ def photograph(picture, rng, angle=None, mirror=False):
 
 class ProtocolTest(unittest.TestCase):
     def test_frames_reassemble_out_of_order_with_duplicates(self):
-        message = bytes(range(256)) * 3
-        frames = encode_frames(message) * 2
-        random.Random(1).shuffle(frames)
-        assembler = Assembler()
-        for frame in frames:
-            assembler.add(frame)
-        self.assertEqual(assembler.data, message)
+        for grid in GRIDS:
+            message = pack_file("a.bin", bytes(range(256)) * 40)
+            frames = encode_frames(message, grid) * 2
+            random.Random(1).shuffle(frames)
+            assembler = Assembler()
+            for frame in frames:
+                assembler.add(frame)
+            self.assertEqual(assembler.data, message)
 
     def test_corrupt_frame_is_rejected(self):
-        frame = bytearray(encode_frames(b"hello")[0])
-        frame[6] ^= 1
+        frame = bytearray(encode_frames(pack_text("hello"))[0])
+        frame[8] ^= 1
         self.assertFalse(Assembler().add(bytes(frame)))
 
     def test_new_message_replaces_partial_one(self):
         assembler = Assembler()
-        assembler.add(encode_frames(b"a" * 40)[0])
-        for frame in encode_frames(b"second"):
+        assembler.add(encode_frames(pack_text("a" * 40))[0])
+        for frame in encode_frames(pack_text("second")):
             assembler.add(frame)
-        self.assertEqual(assembler.data, b"second")
+        self.assertEqual(unpack(assembler.data), (None, b"second"))
 
-    def test_size_limits(self):
-        self.assertEqual(len(encode_frames(b"x" * MAX_MESSAGE_BYTES)), 255)
+    def test_file_round_trip_and_limits(self):
+        content = unpack(pack_file("r\u00e9sum\u00e9.pdf", b"\x00\xff"))
+        self.assertEqual(content, ("r\u00e9sum\u00e9.pdf", b"\x00\xff"))
+        self.assertEqual(unpack(pack_file("empty.txt", b"")), ("empty.txt", b""))
         with self.assertRaises(ValueError):
-            encode_frames(b"x" * (MAX_MESSAGE_BYTES + 1))
+            pack_file("big", bytes(MAX_CONTENT_BYTES + 1))
+        encode_frames(pack_file("big", bytes(MAX_CONTENT_BYTES)), DENSE)
+
+    def test_hostile_file_names_are_neutralised(self):
+        self.assertEqual(safe_name("..\\..\\Windows\\evil.exe"), "evil.exe")
+        self.assertEqual(safe_name("/etc/passwd"), "passwd")
+        self.assertEqual(safe_name("con.txt"), "_con.txt")
+        self.assertEqual(safe_name("a\u202egpj.exe"), "agpj.exe")
+        self.assertEqual(safe_name(".."), "received.bin")
+        self.assertLessEqual(len(safe_name("x" * 500 + ".zip").encode()), 200)
 
 
 class VisionTest(unittest.TestCase):
-    def test_reads_tilted_rotated_and_mirrored_frames_among_clutter(self):
+    def read_degraded(self, grid, attempts):
         rng = random.Random(7)
-        attempts, read = 120, 0
+        read = 0
         for i in range(attempts):
-            frame = encode_frames(bytes(rng.getrandbits(8) for _ in range(16)))[0]
-            image = photograph(vision.render(frame), rng, mirror=i % 4 == 0)
+            data = bytes(rng.getrandbits(8) for _ in range(payload_size(grid)))
+            frame = encode_frames(data, grid)[0]
+            image = photograph(vision.render(frame, cell=600 // (grid + 4)), rng, mirror=i % 4 == 0)
             found = vision.decode(image)
             if found and found.frame is not None:
                 self.assertEqual(found.frame, frame, "accepted a wrong frame")
                 read += 1
-        print(f"\n  read {read}/{attempts} degraded pictures")
-        self.assertGreaterEqual(read, attempts * 0.95)
+        print(f"\n  {grid}x{grid}: read {read}/{attempts} degraded pictures")
+        return read / attempts
+
+    def test_reads_standard_grid(self):
+        self.assertGreaterEqual(self.read_degraded(STANDARD, 120), 0.95)
+
+    def test_reads_dense_grid(self):
+        self.assertGreaterEqual(self.read_degraded(DENSE, 120), 0.90)
 
     def test_no_data_from_noise_or_clutter(self):
         rng = random.Random(3)

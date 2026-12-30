@@ -14,13 +14,13 @@ def test_core_protocol():
     """Test core protocol module."""
     print("Testing core.protocol...")
     
-    from core.protocol import Assembler, encode_frames
+    from core.protocol import Assembler, encode_frames, pack_text, unpack
 
-    message = "Hello, Transferer!".encode("utf-8")
+    message = pack_text("Hello, Transferer!")
     assembler = Assembler()
     for frame in encode_frames(message):
         assembler.add(frame)
-    assert assembler.data == message, "Data mismatch"
+    assert unpack(assembler.data).data == b"Hello, Transferer!", "Data mismatch"
     
     print("✓ core.protocol - all tests passed")
     return True

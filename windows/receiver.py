@@ -1,12 +1,32 @@
-"""Standalone camera receiver. Press q to quit, r to reset."""
+"""Standalone camera receiver. Press q to quit, r to reset.
+
+Received files are written to the "received" folder next to this script.
+"""
 
 import sys
+from pathlib import Path
 
 import cv2
 import numpy as np
 
 from core import vision
-from core.protocol import Assembler
+from core.protocol import Assembler, unpack
+
+OUTPUT = Path(__file__).parent / "received"
+
+
+def deliver(message: bytes) -> None:
+    name, data = unpack(message)
+    if name is None:
+        print(data.decode("utf-8", errors="replace"))
+        return
+    OUTPUT.mkdir(exist_ok=True)
+    target, number = OUTPUT / name, 1
+    while target.exists():  # never overwrite
+        target = OUTPUT / f"{Path(name).stem} ({number}){Path(name).suffix}"
+        number += 1
+    target.write_bytes(data)
+    print(f"Saved {len(data):,} bytes to {target}")
 
 
 def main(camera_index: int = 0) -> None:
@@ -33,7 +53,7 @@ def main(camera_index: int = 0) -> None:
             if assembler.complete:
                 status = "Transfer complete"
                 if not printed:
-                    print(assembler.data.decode("utf-8", errors="replace"))
+                    deliver(assembler.data)
                     printed = True
             elif assembler.total:
                 status = f"Receiving {assembler.received}/{assembler.total}"

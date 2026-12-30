@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt, QTimer, QThread, Signal
 from PySide6.QtGui import QFont
 
 from core import vision
-from core.protocol import Assembler
+from core.protocol import Assembler, unpack
 from .widgets import CameraFeedWidget
 
 
@@ -67,6 +67,7 @@ class ReceiverTab(QWidget):
         self.is_capturing = False
 
         self.assembler = Assembler()
+        self.content = None
         self.frame_count = 0
 
         self._build_ui()
@@ -230,7 +231,14 @@ class ReceiverTab(QWidget):
         self._update_status(found)
 
     def _show_result(self):
-        self.output_text.setPlainText(self.assembler.data.decode("utf-8", errors="replace"))
+        self.content = unpack(self.assembler.data)
+        name, data = self.content
+        if name is None:
+            self.output_text.setPlainText(data.decode("utf-8", errors="replace"))
+        else:
+            self.output_text.setPlainText(
+                f"File received: {name}\n{len(data):,} bytes\n\nPress Save to keep it."
+            )
         self.save_button.setEnabled(True)
 
     def _describe(self, found=None):
@@ -256,26 +264,27 @@ class ReceiverTab(QWidget):
 
     def _reset(self):
         self.assembler.reset()
+        self.content = None
         self.frame_count = 0
         self.output_text.clear()
         self.save_button.setEnabled(False)
         self._update_status()
 
     def _save_data(self):
-        if not self.assembler.complete:
+        if self.content is None:
             return
+        name, data = self.content
 
         filepath, _ = QFileDialog.getSaveFileName(
-            self, "Save Received Data", "received.txt",
-            "Text Files (*.txt);;All Files (*)"
+            self, "Save Received Data", name or "received.txt", "All Files (*)"
         )
         if filepath:
             try:
                 with open(filepath, "wb") as f:
-                    f.write(self.assembler.data)
+                    f.write(data)
                 self.state_label.setText(f"✓ Saved to {filepath}")
                 self.state_label.setStyleSheet("color: #3fb950; font-weight: 600; font-size: 14px;")
-            except Exception as e:
+            except OSError as e:
                 self.state_label.setText(f"✗ Save failed: {e}")
                 self.state_label.setStyleSheet("color: #f85149; font-weight: 600; font-size: 14px;")
 

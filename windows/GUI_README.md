@@ -7,7 +7,7 @@ pip install -r requirements.txt
 python app.py
 ```
 
-- **Sender:** enter text, set the frame delay, press **SEND**; press **STOP** once
+- **Sender:** enter text or **Choose file**, pick the grid and frame delay, press **SEND**; press **STOP** once
   the receiver is done
 - **Receiver:** pick a camera, press **START**, point it at the grid, then **Save**
 

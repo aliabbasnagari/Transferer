@@ -2,14 +2,18 @@
 Sender tab - displays bit grid for optical transmission.
 """
 
+import os
+
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QComboBox, QTextEdit, QProgressBar, QFrame,
+    QSlider, QComboBox, QTextEdit, QProgressBar, QFrame, QFileDialog,
 )
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 
-from core.protocol import encode_frames
+from core.protocol import (
+    DENSE, MAX_CONTENT_BYTES, STANDARD, encode_frames, pack_file, pack_text,
+)
 from .widgets import BitGridWidget
 
 
@@ -24,6 +28,7 @@ class SenderTab(QWidget):
         self.frames: list = []
         self.frame_index = 0
         self.pass_count = 1
+        self.file = None  # (name, bytes) when sending a file instead of text
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._animate)
         self._build_ui()
@@ -50,7 +55,7 @@ class SenderTab(QWidget):
         input_layout = QVBoxLayout(input_group)
         input_layout.setSpacing(8)
 
-        input_label = QLabel("Message to send:")
+        input_label = QLabel("Message or file to send:")
         input_label.setStyleSheet("font-weight: 600; color: #e6edf3;")
         input_layout.addWidget(input_label)
 
@@ -60,12 +65,41 @@ class SenderTab(QWidget):
         self.text_input.setText("Hello from Transferer!")
         input_layout.addWidget(self.text_input)
 
+        file_row = QHBoxLayout()
+        self.file_button = QPushButton("Choose file…")
+        self.file_button.setObjectName("secondaryButton")
+        self.file_button.clicked.connect(self._choose_file)
+        file_row.addWidget(self.file_button)
+        self.remove_button = QPushButton("Remove")
+        self.remove_button.setObjectName("secondaryButton")
+        self.remove_button.clicked.connect(lambda: self._set_file(None))
+        self.remove_button.setVisible(False)
+        file_row.addWidget(self.remove_button)
+        input_layout.addLayout(file_row)
+
+        self.file_label = QLabel()
+        self.file_label.setWordWrap(True)
+        self.file_label.setTextFormat(Qt.PlainText)
+        self.file_label.setVisible(False)
+        input_layout.addWidget(self.file_label)
+
         left_panel.addWidget(input_group)
 
         controls_group = QFrame()
         controls_group.setFrameStyle(QFrame.StyledPanel)
         controls_layout = QVBoxLayout(controls_group)
         controls_layout.setSpacing(10)
+
+        grid_row = QHBoxLayout()
+        grid_label = QLabel("Grid:")
+        grid_label.setStyleSheet("font-weight: 600;")
+        grid_row.addWidget(grid_label)
+        self.grid_combo = QComboBox()
+        self.grid_combo.addItem("Standard (most reliable)", STANDARD)
+        self.grid_combo.addItem("Dense (about 8x faster)", DENSE)
+        grid_row.addWidget(self.grid_combo)
+        grid_row.addStretch()
+        controls_layout.addLayout(grid_row)
 
         speed_row = QHBoxLayout()
         speed_label = QLabel("Speed:")
@@ -127,6 +161,34 @@ class SenderTab(QWidget):
 
         layout.addLayout(right_panel, 2)
 
+    def _choose_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a file to send")
+        if not path:
+            return
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read(MAX_CONTENT_BYTES + 1)
+            pack_file(os.path.basename(path), data)  # rejects oversized files
+        except (OSError, ValueError) as error:
+            self.status_label.setText(f"⚠ {error}")
+            return
+        self._set_file((os.path.basename(path), data))
+
+    def _set_file(self, file):
+        self.file = file
+        self.text_input.setVisible(file is None)
+        self.file_label.setVisible(file is not None)
+        self.remove_button.setVisible(file is not None)
+        if file:
+            self.file_label.setText(f"📄 {file[0]}  ({len(file[1]):,} bytes)")
+        # Files are large, so default to the fast grid for them.
+        self.grid_combo.setCurrentIndex(self.grid_combo.findData(DENSE if file else STANDARD))
+        self.status_label.setText("Ready to send")
+
+    def _set_inputs_enabled(self, enabled: bool):
+        for widget in (self.text_input, self.file_button, self.remove_button, self.grid_combo):
+            widget.setEnabled(enabled)
+
     def _toggle_sending(self):
         if self.is_sending:
             self._stop_sending()
@@ -134,9 +196,12 @@ class SenderTab(QWidget):
             self._start_sending()
 
     def _start_sending(self):
-        text = self.text_input.toPlainText()
         try:
-            self.frames = encode_frames(text.encode("utf-8"))
+            if self.file:
+                message = pack_file(*self.file)
+            else:
+                message = pack_text(self.text_input.toPlainText())
+            self.frames = encode_frames(message, self.grid_combo.currentData())
         except ValueError as error:
             self.status_label.setText(f"⚠ {error}")
             return
@@ -149,7 +214,7 @@ class SenderTab(QWidget):
         self.send_button.setObjectName("stopButton")
         self.send_button.style().unpolish(self.send_button)
         self.send_button.style().polish(self.send_button)
-        self.text_input.setEnabled(False)
+        self._set_inputs_enabled(False)
 
         self._animate()
         self.timer.start(self.speed_slider.value())
@@ -162,7 +227,7 @@ class SenderTab(QWidget):
         self.send_button.setObjectName("")
         self.send_button.style().unpolish(self.send_button)
         self.send_button.style().polish(self.send_button)
-        self.text_input.setEnabled(True)
+        self._set_inputs_enabled(True)
 
         self._clear_grid()
         self.status_label.setText("Stopped")
@@ -188,7 +253,8 @@ class SenderTab(QWidget):
         progress = self.frame_index * 100 // len(self.frames)
         self.progress_bar.setValue(progress)
         self.progress_bar.setFormat(f"{progress}%")
+        seconds = len(self.frames) * self.speed_slider.value() // 1000
         self.status_label.setText(
             f"Frame {self.frame_index}/{len(self.frames)}  •  pass {self.pass_count}"
-            "  •  press STOP once the receiver is done"
+            f" ({seconds // 60}:{seconds % 60:02d} each)  •  press STOP once the receiver is done"
         )
