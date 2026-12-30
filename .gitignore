@@ -1,2 +1,5 @@
 **/.venv/
-**/.envwindows/received/
+**/.env
+windows/received/
+__pycache__/
+*.pyc
