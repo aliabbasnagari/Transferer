@@ -3,7 +3,9 @@ package com.alinagari.transfrer_android
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.format.DateUtils
 import android.view.View
@@ -24,50 +26,43 @@ import kotlin.concurrent.thread
 
 class SendActivity : AppCompatActivity() {
 
-    private lateinit var bitGridView: BitGridView
+    private lateinit var qrView: QrView
     private lateinit var inputField: TextInputEditText
     private lateinit var speedGroup: ChipGroup
+    private lateinit var sizeGroup: ChipGroup
     private lateinit var brightnessSwitch: MaterialSwitch
     private lateinit var sendButton: MaterialButton
-    private lateinit var statusText: android.widget.TextView
+    private lateinit var statusText: TextView
     private lateinit var progressBar: LinearProgressIndicator
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var frames: List<ByteArray> = emptyList()
-    private var frameIndex = 0
-    private var isSending = false
+    /** The running transmission; codes are built on its own thread. */
+    private class Transmission(val encoder: Encoder, val delayMs: Long) {
+        val thread = HandlerThread("qr-encoder").apply { start() }
+        val handler = Handler(thread.looper)
+
+        @Volatile
+        var stopped = false
+
+        fun stop() {
+            stopped = true
+            handler.removeCallbacksAndMessages(null)
+            thread.quitSafely()
+        }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var transmission: Transmission? = null
+    private val isSending get() = transmission != null
 
     /** The file being sent instead of the typed text, if any. */
     private var file: Pair<String, ByteArray>? = null
-    private lateinit var gridGroup: ChipGroup
 
     private val pickFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) loadFile(uri)
         }
 
-    private var frameDelayMs = DEFAULT_FRAME_DELAY_MS
     private var savedBrightness = -1f
-
-    private val frameRunnable = object : Runnable {
-        override fun run() {
-            if (!isSending) return
-
-            // Loops until the user stops it: the receiver picks up anything it missed.
-            val index = frameIndex % frames.size
-            bitGridView.setFrame(frames[index])
-            progressBar.progress = (index + 1) * 100 / frames.size
-            val seconds = frames.size * frameDelayMs / 1000
-            statusText.text = getString(
-                R.string.send_status_running,
-                index + 1, frames.size, frameIndex / frames.size + 1,
-                DateUtils.formatElapsedTime(seconds)
-            )
-
-            frameIndex++
-            handler.postDelayed(this, frameDelayMs)
-        }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,28 +75,20 @@ class SendActivity : AppCompatActivity() {
             insets
         }
 
-        bitGridView = findViewById(R.id.bitGridView)
+        qrView = findViewById(R.id.qrView)
         inputField = findViewById(R.id.inputField)
         speedGroup = findViewById(R.id.speedGroup)
+        sizeGroup = findViewById(R.id.sizeGroup)
         brightnessSwitch = findViewById(R.id.switchBrightness)
         sendButton = findViewById(R.id.sendButton)
         statusText = findViewById(R.id.statusText)
         progressBar = findViewById(R.id.progressBar)
 
         savedBrightness = window.attributes.screenBrightness
-        gridGroup = findViewById(R.id.gridGroup)
         findViewById<View>(R.id.btnPickFile).setOnClickListener { pickFile.launch(arrayOf("*/*")) }
         findViewById<View>(R.id.btnRemoveFile).setOnClickListener { setFile(null) }
 
         inputField.addTextChangedListener(SimpleTextWatcher { onTextChanged() })
-        speedGroup.setOnCheckedStateChangeListener { _, checkedIds ->
-            if (isSending) return@setOnCheckedStateChangeListener
-            frameDelayMs = when (checkedIds.firstOrNull()?.toInt()) {
-                R.id.chipSlow -> DELAY_SLOW_MS
-                R.id.chipFast -> DELAY_FAST_MS
-                else -> DEFAULT_FRAME_DELAY_MS
-            }
-        }
 
         findViewById<MaterialButton>(R.id.btnBack).setOnClickListener {
             if (isSending) stopSending()
@@ -166,8 +153,6 @@ class SendActivity : AppCompatActivity() {
         findViewById<View>(R.id.messageInputLayout).visibility =
             if (selected == null) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.fileName).text = selected?.first
-        // Files are large, so default to the fast grid for them.
-        gridGroup.check(if (selected == null) R.id.chipStandard else R.id.chipDense)
         onTextChanged()
     }
 
@@ -180,40 +165,85 @@ class SendActivity : AppCompatActivity() {
             return
         }
 
-        val grid = if (gridGroup.checkedChipId == R.id.chipDense) FrameCodec.DENSE else FrameCodec.STANDARD
-        frames = try {
+        val frameSize = when (sizeGroup.checkedChipId) {
+            R.id.chipSmall -> FrameCodec.FRAME_SMALL
+            R.id.chipLarge -> FrameCodec.FRAME_LARGE
+            else -> FrameCodec.FRAME_MEDIUM
+        }
+        val delayMs = when (speedGroup.checkedChipId) {
+            R.id.chipSlow -> DELAY_SLOW_MS
+            R.id.chipFast -> DELAY_FAST_MS
+            else -> DELAY_NORMAL_MS
+        }
+        val encoder = try {
             val message = if (selected != null) {
                 FrameCodec.packFile(selected.first, selected.second)
             } else {
                 FrameCodec.packText(text)
             }
-            FrameCodec.encodeFrames(message, grid)
+            Encoder(message, frameSize)
         } catch (e: IllegalArgumentException) {
             statusText.text = e.message
             return
         }
-        frameIndex = 0
-        isSending = true
+
+        val started = Transmission(encoder, delayMs)
+        transmission = started
 
         setControlsEnabled(false)
         sendButton.setText(R.string.send_stop)
         sendButton.isEnabled = true
         sendButton.setIconResource(R.drawable.ic_close)
+        statusText.setText(R.string.send_status_loading)
 
         progressBar.progress = 0
         progressBar.visibility = View.VISIBLE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (brightnessSwitch.isChecked) setScreenBrightness(1f)
 
-        handler.post(frameRunnable)
+        showFrame(started, 0)
+    }
+
+    /** Builds and shows one code, then schedules the next. Loops until stopped. */
+    private fun showFrame(current: Transmission, sequence: Int) {
+        current.handler.post {
+            if (current.stopped) return@post
+            val startedAtMs = SystemClock.uptimeMillis()
+            val picture = QrView.render(current.encoder.frame(sequence))
+            mainHandler.post {
+                if (current.stopped) return@post
+                qrView.show(picture)
+                updateProgress(current, sequence)
+            }
+            // A single code has nothing to animate.
+            if (current.encoder.total > 1) {
+                current.handler.postAtTime(
+                    { showFrame(current, sequence + 1) }, startedAtMs + current.delayMs
+                )
+            }
+        }
+    }
+
+    private fun updateProgress(current: Transmission, sequence: Int) {
+        val total = current.encoder.total
+        progressBar.progress = minOf(sequence + 1, total) * 100 / total
+        statusText.text = if (total == 1) {
+            getString(R.string.send_status_single)
+        } else {
+            getString(
+                R.string.send_status_running,
+                sequence + 1, total,
+                DateUtils.formatElapsedTime((total * current.delayMs + 999) / 1000)
+            )
+        }
     }
 
     private fun stopSending() {
-        isSending = false
-        handler.removeCallbacks(frameRunnable)
+        transmission?.stop()
+        transmission = null
         restoreUi()
         statusText.setText(R.string.send_status_stopped)
-        bitGridView.setFrame(null)
+        qrView.show(null)
     }
 
     private fun restoreUi() {
@@ -224,15 +254,16 @@ class SendActivity : AppCompatActivity() {
         setScreenBrightness(savedBrightness)
     }
 
-    /** Hidden while sending so the grid gets the screen. */
+    /** Hidden while sending so the code gets the screen. */
     private fun setControlsEnabled(enabled: Boolean) {
         val visibility = if (enabled) View.VISIBLE else View.GONE
         for (id in intArrayOf(
-            R.id.btnPickFile, R.id.gridLabel, R.id.gridGroup,
+            R.id.btnPickFile, R.id.sizeLabel, R.id.sizeGroup,
             R.id.speedLabel, R.id.speedGroup, R.id.switchBrightness
         )) {
             findViewById<View>(id).visibility = visibility
         }
+        findViewById<View>(R.id.qrCard).visibility = if (enabled) View.GONE else View.VISIBLE
         findViewById<View>(R.id.messageInputLayout).visibility =
             if (enabled && file == null) View.VISIBLE else View.GONE
         findViewById<View>(R.id.fileRow).visibility =
@@ -247,7 +278,7 @@ class SendActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        handler.removeCallbacks(frameRunnable)
+        transmission?.stop()
         setScreenBrightness(savedBrightness)
     }
 
@@ -259,8 +290,8 @@ class SendActivity : AppCompatActivity() {
     }
 
     private companion object {
-        const val DELAY_SLOW_MS = 350L
-        const val DEFAULT_FRAME_DELAY_MS = 200L
-        const val DELAY_FAST_MS = 130L
+        const val DELAY_SLOW_MS = 200L
+        const val DELAY_NORMAL_MS = 100L
+        const val DELAY_FAST_MS = 66L
     }
 }

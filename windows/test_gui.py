@@ -14,12 +14,12 @@ def test_core_protocol():
     """Test core protocol module."""
     print("Testing core.protocol...")
     
-    from core.protocol import Assembler, encode_frames, pack_text, unpack
+    from core.protocol import Assembler, Encoder, pack_text, unpack
 
-    message = pack_text("Hello, Transferer!")
+    encoder = Encoder(pack_text("Hello, Transferer!"))
     assembler = Assembler()
-    for frame in encode_frames(message):
-        assembler.add(frame)
+    for sequence in range(encoder.total):
+        assembler.add(encoder.frame(sequence))
     assert unpack(assembler.data).data == b"Hello, Transferer!", "Data mismatch"
     
     print("✓ core.protocol - all tests passed")
@@ -61,6 +61,7 @@ def test_file_structure():
         'core/__init__.py',
         'core/protocol.py',
         'core/vision.py',
+        'core/progress.py',
         'gui/__init__.py',
         'gui/styles.py',
         'gui/widgets.py',

@@ -8,7 +8,7 @@
     <string name="home_send_subtitle">Show text or a file on your screen for another camera to read.</string>
     <string name="home_receive_title">Receive</string>
     <string name="home_receive_subtitle">Point your camera at a screen to decode its signal.</string>
-    <string name="home_how_it_works">Black square = bit 1 · White square = bit 0</string>
+    <string name="home_how_it_works">Animated QR codes · a missed one is made up by later ones</string>
     <string name="home_footer">Optical data transfer · text and files</string>
 
     <!-- Common -->
@@ -38,10 +38,12 @@
     <string name="send_status_read_failed">Could not read that file</string>
     <string name="send_pick_file">Choose file</string>
     <string name="send_remove_file">Remove</string>
-    <string name="send_grid_label">Grid</string>
-    <string name="send_grid_standard">Standard (reliable)</string>
-    <string name="send_grid_dense">Dense (8× faster)</string>
-    <string name="send_status_running">Frame %1$d/%2$d · pass %3$d (%4$s each) · tap Stop once received</string>
+    <string name="send_size_label">Code size</string>
+    <string name="send_size_small">Small (easy)</string>
+    <string name="send_size_medium">Medium</string>
+    <string name="send_size_large">Large (fast)</string>
+    <string name="send_status_running">Frame %1$d · receiver needs about %2$d (%3$s if none missed) · tap Stop once received</string>
+    <string name="send_status_single">One code holds it all · tap Stop once received</string>
     <string name="send_status_too_long">Too large (limit %1$d bytes)</string>
     <string name="send_status_stopped">Stopped</string>
     <string name="send_hint_hold">Hold the screen steady — keep the camera 20–50 cm away</string>
@@ -50,13 +52,16 @@
     <!-- Receive -->
     <string name="receive_title">Receive</string>
     <string name="receive_permission_title">Camera access needed</string>
-    <string name="receive_permission_message">Transferer needs the camera to read the bit grid from another screen.</string>
+    <string name="receive_permission_message">Transferer needs the camera to read the QR codes on another screen.</string>
     <string name="receive_grant">Allow camera</string>
     <string name="receive_status_waiting">Looking for a signal…</string>
-    <string name="receive_status_unreadable">Grid found: hold steady or move closer</string>
-    <string name="receive_status_receiving">Receiving… %1$d/%2$d frames</string>
+    <string name="receive_status_unreadable">Code found: hold steady or move closer</string>
+    <string name="receive_status_receiving">Receiving… %1$d%%</string>
     <string name="receive_status_complete">Transfer complete</string>
     <string name="receive_status_error">Camera error</string>
+    <string name="receive_speed">%1$.1f KB/s · %2$d s left</string>
+    <string name="receive_result_timing">Received · %1$.1f KB in %2$.1f s (%3$.1f KB/s)</string>
+    <string name="receive_damaged">The data was damaged. Tap Scan again and resend.</string>
     <string name="receive_frames">Frames read: %1$d</string>
     <string name="receive_torch">Torch</string>
     <string name="receive_flip_camera">Flip camera</string>
@@ -65,5 +70,5 @@
     <string name="receive_file_summary">%1$s\n%2$d bytes · tap Save to keep it</string>
     <string name="receive_saved">File saved</string>
     <string name="receive_save_failed">Could not save the file</string>
-    <string name="receive_no_signal_hint">No signal yet. Fit the whole grid, including its black border, in view.</string>
+    <string name="receive_no_signal_hint">No signal yet. Fit the whole QR code in view.</string>
 </resources>

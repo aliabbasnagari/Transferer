@@ -1,8 +1,9 @@
 """
-Receiver tab - captures camera feed and decodes optical bit grid.
+Receiver tab - reads the sender's QR codes from the camera feed.
 """
 
 import sys
+import time
 
 import cv2
 import numpy as np
@@ -12,18 +13,23 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QPlainTextEdit, QProgressBar, QFrame, QFileDialog,
 )
-from PySide6.QtCore import Qt, QTimer, QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QFont
 
 from core import vision
+from core.progress import Progress
 from core.protocol import Assembler, unpack
 from .widgets import CameraFeedWidget
 
+PREVIEW_INTERVAL = 1 / 15  # seconds; decoding runs on every camera frame
+UNREADABLE_HOLD = 0.5
+
 
 class CameraWorker(QThread):
-    """Worker thread for non-blocking camera capture."""
+    """Worker thread for camera capture and decoding."""
 
-    frame_captured = Signal(object, object)  # image, Detection or None
+    code_read = Signal(bytes)            # every readable camera frame
+    preview = Signal(object, object)     # image, Detection or None
     error_occurred = Signal(str)
 
     def __init__(self, camera_index: int = 0, parent=None):
@@ -39,17 +45,25 @@ class CameraWorker(QThread):
             self.error_occurred.emit(f"Cannot open camera {self.camera_index}")
             return
 
+        # Without MJPG many webcams manage only about 10 frames a second at 720p.
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        self.cap.set(cv2.CAP_PROP_FPS, 30)
         self._running = True
+        shown_at = 0.0
 
         while self._running:
-            ret, frame = self.cap.read()
-            if ret:
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                self.frame_captured.emit(frame, vision.decode(gray))
-            else:
+            ret, image = self.cap.read()
+            if not ret:
                 self.msleep(30)
+                continue
+            found = vision.decode(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
+            if found and found.frame is not None:
+                self.code_read.emit(found.frame)
+            if time.monotonic() - shown_at >= PREVIEW_INTERVAL:
+                shown_at = time.monotonic()
+                self.preview.emit(image, found)
 
         self.cap.release()
 
@@ -67,8 +81,10 @@ class ReceiverTab(QWidget):
         self.is_capturing = False
 
         self.assembler = Assembler()
+        self.progress = Progress()
         self.content = None
         self.frame_count = 0
+        self.unreadable_at = 0.0
 
         self._build_ui()
 
@@ -135,6 +151,7 @@ class ReceiverTab(QWidget):
         self.state_label = QLabel("⬤  Waiting for signal...")
         self.state_label.setObjectName("statusLabel")
         self.state_label.setStyleSheet("color: #f85149; font-weight: 600; font-size: 14px;")
+        self.state_label.setWordWrap(True)
         status_layout.addWidget(self.state_label)
 
         self.info_label = QLabel("Frames read: 0")
@@ -182,7 +199,8 @@ class ReceiverTab(QWidget):
     def _start_camera(self):
         cam_index = self.camera_combo.currentData()
         self.worker = CameraWorker(cam_index, self)
-        self.worker.frame_captured.connect(self._on_frame)
+        self.worker.code_read.connect(self._on_code)
+        self.worker.preview.connect(self._on_preview)
         self.worker.error_occurred.connect(self._on_error)
         self.worker.start()
 
@@ -213,25 +231,33 @@ class ReceiverTab(QWidget):
         self.state_label.setStyleSheet("color: #f85149; font-weight: 600; font-size: 14px;")
         self._stop_camera()
 
-    def _on_frame(self, image: np.ndarray, found):
+    def _on_code(self, frame: bytes):
+        if not self.is_capturing or self.assembler.complete:
+            return
+        self.frame_count += 1
+        if self.assembler.add(frame):
+            self.progress.update(self.assembler)
+            if self.assembler.complete:
+                self._show_result()
+        self._update_status()
+
+    def _on_preview(self, image: np.ndarray, found):
         if not self.is_capturing:
             return
-        outlines = []
-        if found is not None:
-            outlines.append(found.corners.tolist())
-            if found.frame is not None:
-                self.frame_count += 1
-                was_complete = self.assembler.complete
-                self.assembler.add(found.frame)
-                if self.assembler.complete and not was_complete:
-                    self._show_result()
-
+        if found is not None and found.frame is None:
+            self.unreadable_at = time.monotonic()
         self.camera_feed.set_frame(image)
-        self.camera_feed.set_overlay(outlines, self._describe(found)[0])
-        self._update_status(found)
+        self.camera_feed.set_overlay(
+            [found.corners.tolist()] if found is not None else [], self._describe()[0]
+        )
+        self._update_status()
 
     def _show_result(self):
-        self.content = unpack(self.assembler.data)
+        try:
+            self.content = unpack(self.assembler.data)
+        except ValueError as error:
+            self.output_text.setPlainText(f"⚠ {error}\nPress Reset and send it again.")
+            return
         name, data = self.content
         if name is None:
             self.output_text.setPlainText(data.decode("utf-8", errors="replace"))
@@ -241,29 +267,34 @@ class ReceiverTab(QWidget):
             )
         self.save_button.setEnabled(True)
 
-    def _describe(self, found=None):
+    def _describe(self):
         if self.assembler.complete:
             return "✓ Transfer complete!", "#3fb950"
-        if found is not None and found.frame is None:
-            return "Grid found - hold steady / move closer", "#f0883e"
+        # A frame that changed mid-capture is normal; only report a lasting problem.
+        if time.monotonic() - self.unreadable_at < UNREADABLE_HOLD and not self.assembler.total:
+            return "Code found - hold steady / move closer", "#f0883e"
         if self.assembler.total:
-            return (f"Receiving {self.assembler.received}/{self.assembler.total} frames",
-                    "#58a6ff")
+            return self.progress.describe(self.assembler), "#58a6ff"
         return "Waiting for signal...", "#f85149"
 
-    def _update_status(self, found=None):
-        text, color = self._describe(found)
+    def _update_status(self):
+        text, color = self._describe()
         self.state_label.setText(f"⬤  {text}")
         self.state_label.setStyleSheet(f"color: {color}; font-weight: 600; font-size: 14px;")
-        self.info_label.setText(f"Frames read: {self.frame_count}")
+        if self.assembler.complete:
+            self.info_label.setText(self.progress.summary(self.assembler))
+        else:
+            self.info_label.setText(f"Frames read: {self.frame_count}")
 
         total = self.assembler.total
-        progress = self.assembler.received * 100 // total if total else 0
+        progress = 100 if self.assembler.complete else (
+            self.assembler.received * 100 // total if total else 0)
         self.progress_bar.setValue(progress)
         self.progress_bar.setFormat(f"{progress}%")
 
     def _reset(self):
         self.assembler.reset()
+        self.progress.reset()
         self.content = None
         self.frame_count = 0
         self.output_text.clear()

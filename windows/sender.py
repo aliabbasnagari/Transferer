@@ -1,20 +1,24 @@
-"""Standalone PC sender (Tkinter). Loops over the frames until STOP is pressed."""
+"""Standalone PC sender (Tkinter). Shows QR codes until STOP is pressed."""
 
 import os
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
-from core import vision
-from core.protocol import DENSE, MAX_CONTENT_BYTES, STANDARD, encode_frames, pack_file, pack_text
+import numpy as np
 
-FRAME_MS = 200
+from core import vision
+from core.protocol import Encoder, FRAME_MEDIUM, MAX_CONTENT_BYTES, pack_file, pack_text
+
+FRAME_MS = 100
 
 
 class Sender:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.frames = []
-        self.index = 0
+        self.encoder = None
+        self.sequence = 0
+        self.frame = None
+        self.picture = None
         self.timer = None
 
         root.title("Transferer - Sender")
@@ -30,26 +34,23 @@ class Sender:
         self.canvas.bind("<Configure>", lambda _: self.draw())
 
     def draw(self):
-        cells = vision.render(self.frames[self.index] if self.timer else None, cell=1)
-        count = cells.shape[0]
-        size = min(self.canvas.winfo_width(), self.canvas.winfo_height()) // count
-        left = (self.canvas.winfo_width() - size * count) // 2
-        top = (self.canvas.winfo_height() - size * count) // 2
         self.canvas.delete("all")
-        for y in range(count):
-            for x in range(count):
-                if cells[y, x] == 0:
-                    self.canvas.create_rectangle(
-                        left + x * size, top + y * size,
-                        left + (x + 1) * size, top + (y + 1) * size,
-                        fill="black", width=0,
-                    )
+        if self.frame is None:
+            return
+        modules = vision.render(self.frame)
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        scale = max(1, min(width, height) // modules.shape[0])
+        pixels = np.repeat(np.repeat(modules, scale, axis=0), scale, axis=1)
+        header = f"P5 {pixels.shape[1]} {pixels.shape[0]} 255\n".encode()
+        # Kept on self: Tk shows nothing once the image object is collected.
+        self.picture = tk.PhotoImage(data=header + pixels.tobytes(), format="PPM")
+        self.canvas.create_image(width // 2, height // 2, image=self.picture)
 
     def toggle(self):
-        if self.timer:
+        if self.encoder:
             self.stop()
         else:
-            self.start(pack_text(self.text.get("1.0", "end-1c")), STANDARD)
+            self.start(pack_text(self.text.get("1.0", "end-1c")))
 
     def send_file(self):
         path = filedialog.askopenfilename()
@@ -62,15 +63,15 @@ class Sender:
         except (OSError, ValueError) as error:
             messagebox.showwarning("Transferer", str(error))
             return
-        self.start(message, DENSE)
+        self.start(message)
 
-    def start(self, message: bytes, grid: int):
+    def start(self, message: bytes):
         try:
-            self.frames = encode_frames(message, grid)
+            self.encoder = Encoder(message, FRAME_MEDIUM)
         except ValueError as error:
             messagebox.showwarning("Transferer", str(error))
             return
-        self.index = -1
+        self.sequence = 0
         self.button.config(text="STOP")
         self.advance()
 
@@ -78,12 +79,15 @@ class Sender:
         if self.timer:
             self.root.after_cancel(self.timer)
             self.timer = None
+        self.encoder = self.frame = None
         self.button.config(text="SEND")
         self.draw()
 
     def advance(self):
-        self.index = (self.index + 1) % len(self.frames)
-        self.timer = self.root.after(FRAME_MS, self.advance)
+        self.frame = self.encoder.frame(self.sequence)
+        self.sequence += 1
+        if self.encoder.total > 1:
+            self.timer = self.root.after(FRAME_MS, self.advance)
         self.draw()
 
 

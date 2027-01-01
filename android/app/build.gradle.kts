@@ -42,6 +42,8 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
+    implementation(libs.zxing.core) // draws QR codes
+    implementation(libs.zxing.cpp)  // reads them
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

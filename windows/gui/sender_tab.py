@@ -1,5 +1,5 @@
 """
-Sender tab - displays bit grid for optical transmission.
+Sender tab - shows the animated QR codes for a message or file.
 """
 
 import os
@@ -12,24 +12,31 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 
 from core.protocol import (
-    DENSE, MAX_CONTENT_BYTES, STANDARD, encode_frames, pack_file, pack_text,
+    Encoder, FRAME_LARGE, FRAME_MEDIUM, FRAME_SMALL, MAX_CONTENT_BYTES, pack_file, pack_text,
 )
-from .widgets import BitGridWidget
+from .widgets import QrWidget
+
+DEFAULT_DELAY_MS = 100
+
+
+def _clock(seconds: float) -> str:
+    seconds = int(seconds + 0.999)
+    return f"{seconds // 60}:{seconds % 60:02d}"
 
 
 class SenderTab(QWidget):
-    """Tab for sending data via optical bit grid."""
+    """Tab for sending data as a stream of QR codes."""
 
     transfer_complete = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.is_sending = False
-        self.frames: list = []
-        self.frame_index = 0
-        self.pass_count = 1
+        self.encoder = None
+        self.sequence = 0
         self.file = None  # (name, bytes) when sending a file instead of text
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self._animate)
         self._build_ui()
 
@@ -46,7 +53,7 @@ class SenderTab(QWidget):
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         left_panel.addWidget(title)
 
-        subtitle = QLabel("Display data as a bit grid for camera reception")
+        subtitle = QLabel("Show data as QR codes for a camera to read")
         subtitle.setObjectName("subtitleLabel")
         left_panel.addWidget(subtitle)
 
@@ -90,36 +97,36 @@ class SenderTab(QWidget):
         controls_layout = QVBoxLayout(controls_group)
         controls_layout.setSpacing(10)
 
-        grid_row = QHBoxLayout()
-        grid_label = QLabel("Grid:")
-        grid_label.setStyleSheet("font-weight: 600;")
-        grid_row.addWidget(grid_label)
-        self.grid_combo = QComboBox()
-        self.grid_combo.addItem("Standard (most reliable)", STANDARD)
-        self.grid_combo.addItem("Dense (about 8x faster)", DENSE)
-        grid_row.addWidget(self.grid_combo)
-        grid_row.addStretch()
-        controls_layout.addLayout(grid_row)
+        size_row = QHBoxLayout()
+        size_label = QLabel("Code size:")
+        size_label.setStyleSheet("font-weight: 600;")
+        size_row.addWidget(size_label)
+        self.size_combo = QComboBox()
+        self.size_combo.addItem("Small (easiest to read)", FRAME_SMALL)
+        self.size_combo.addItem("Medium", FRAME_MEDIUM)
+        self.size_combo.addItem("Large (fastest)", FRAME_LARGE)
+        self.size_combo.setCurrentIndex(1)
+        size_row.addWidget(self.size_combo)
+        size_row.addStretch()
+        controls_layout.addLayout(size_row)
 
         speed_row = QHBoxLayout()
-        speed_label = QLabel("Speed:")
+        speed_label = QLabel("Frame time:")
         speed_label.setStyleSheet("font-weight: 600;")
         speed_row.addWidget(speed_label)
 
         self.speed_slider = QSlider(Qt.Horizontal)
         self.speed_slider.setRange(50, 500)
-        self.speed_slider.setValue(200)
+        self.speed_slider.setValue(DEFAULT_DELAY_MS)
         self.speed_slider.setTickInterval(50)
         speed_row.addWidget(self.speed_slider)
 
-        self.speed_value_label = QLabel("200ms")
+        self.speed_value_label = QLabel(f"{DEFAULT_DELAY_MS}ms")
         self.speed_value_label.setFixedWidth(50)
         self.speed_value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         speed_row.addWidget(self.speed_value_label)
 
-        self.speed_slider.valueChanged.connect(
-            lambda v: self.speed_value_label.setText(f"{v}ms")
-        )
+        self.speed_slider.valueChanged.connect(self._set_delay)
         controls_layout.addLayout(speed_row)
 
         left_panel.addWidget(controls_group)
@@ -133,7 +140,7 @@ class SenderTab(QWidget):
 
         self.clear_button = QPushButton("Clear")
         self.clear_button.setObjectName("secondaryButton")
-        self.clear_button.clicked.connect(self._clear_grid)
+        self.clear_button.clicked.connect(self._clear)
         button_row.addWidget(self.clear_button)
 
         left_panel.addLayout(button_row)
@@ -144,8 +151,8 @@ class SenderTab(QWidget):
         right_panel = QVBoxLayout()
         right_panel.setSpacing(12)
 
-        self.grid_widget = BitGridWidget()
-        right_panel.addWidget(self.grid_widget, 1)
+        self.qr_widget = QrWidget()
+        right_panel.addWidget(self.qr_widget, 1)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -157,6 +164,7 @@ class SenderTab(QWidget):
         self.status_label = QLabel("Ready to send")
         self.status_label.setObjectName("statusLabel")
         self.status_label.setAlignment(Qt.AlignCenter)
+        self.status_label.setWordWrap(True)
         right_panel.addWidget(self.status_label)
 
         layout.addLayout(right_panel, 2)
@@ -181,13 +189,16 @@ class SenderTab(QWidget):
         self.remove_button.setVisible(file is not None)
         if file:
             self.file_label.setText(f"📄 {file[0]}  ({len(file[1]):,} bytes)")
-        # Files are large, so default to the fast grid for them.
-        self.grid_combo.setCurrentIndex(self.grid_combo.findData(DENSE if file else STANDARD))
         self.status_label.setText("Ready to send")
 
     def _set_inputs_enabled(self, enabled: bool):
-        for widget in (self.text_input, self.file_button, self.remove_button, self.grid_combo):
+        for widget in (self.text_input, self.file_button, self.remove_button, self.size_combo):
             widget.setEnabled(enabled)
+
+    def _set_delay(self, milliseconds: int):
+        self.speed_value_label.setText(f"{milliseconds}ms")
+        if self.timer.isActive():
+            self.timer.setInterval(milliseconds)
 
     def _toggle_sending(self):
         if self.is_sending:
@@ -201,13 +212,12 @@ class SenderTab(QWidget):
                 message = pack_file(*self.file)
             else:
                 message = pack_text(self.text_input.toPlainText())
-            self.frames = encode_frames(message, self.grid_combo.currentData())
+            self.encoder = Encoder(message, self.size_combo.currentData())
         except ValueError as error:
             self.status_label.setText(f"⚠ {error}")
             return
 
-        self.frame_index = 0
-        self.pass_count = 1
+        self.sequence = 0
         self.is_sending = True
 
         self.send_button.setText("⏹  STOP")
@@ -217,7 +227,8 @@ class SenderTab(QWidget):
         self._set_inputs_enabled(False)
 
         self._animate()
-        self.timer.start(self.speed_slider.value())
+        if self.encoder.total > 1:  # a single code has nothing to animate
+            self.timer.start(self.speed_slider.value())
 
     def _stop_sending(self):
         self.is_sending = False
@@ -229,13 +240,13 @@ class SenderTab(QWidget):
         self.send_button.style().polish(self.send_button)
         self._set_inputs_enabled(True)
 
-        self._clear_grid()
+        self._clear()
         self.status_label.setText("Stopped")
         self.transfer_complete.emit()
 
-    def _clear_grid(self):
+    def _clear(self):
         if not self.is_sending:
-            self.grid_widget.set_frame(None)
+            self.qr_widget.set_frame(None)
             self.progress_bar.setValue(0)
             self.progress_bar.setFormat("Ready")
             self.status_label.setText("Ready to send")
@@ -243,18 +254,19 @@ class SenderTab(QWidget):
     def _animate(self):
         if not self.is_sending:
             return
-        if self.frame_index >= len(self.frames):
-            self.frame_index = 0
-            self.pass_count += 1
+        total = self.encoder.total
+        self.qr_widget.set_frame(self.encoder.frame(self.sequence))
+        self.sequence += 1
 
-        self.grid_widget.set_frame(self.frames[self.frame_index])
-        self.frame_index += 1
-
-        progress = self.frame_index * 100 // len(self.frames)
+        progress = min(self.sequence, total) * 100 // total
         self.progress_bar.setValue(progress)
-        self.progress_bar.setFormat(f"{progress}%")
-        seconds = len(self.frames) * self.speed_slider.value() // 1000
+        self.progress_bar.setFormat(f"{progress}%" if self.sequence <= total
+                                    else "Sending extra frames for anything missed")
+        if total == 1:
+            self.status_label.setText("One code holds it all  •  press STOP once it is received")
+            return
         self.status_label.setText(
-            f"Frame {self.frame_index}/{len(self.frames)}  •  pass {self.pass_count}"
-            f" ({seconds // 60}:{seconds % 60:02d} each)  •  press STOP once the receiver is done"
+            f"Frame {self.sequence}  •  receiver needs about {total} "
+            f"(about {_clock(total * self.speed_slider.value() / 1000)} if none are missed)"
+            "  •  press STOP once it is done"
         )

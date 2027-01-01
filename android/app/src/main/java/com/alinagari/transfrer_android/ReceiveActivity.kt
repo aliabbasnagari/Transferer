@@ -57,12 +57,12 @@ class ReceiveActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
             if (uri != null) saveTo(uri)
         }
-    private val extractor = LumaFrameExtractor()
-    private val decoder = GridDecoder()
+    private val reader = QrReader()
+    private val progress = TransferProgress()
 
     /** UI-thread state describing the latest camera frame. */
-    private var gridSeenAtMs = 0L
-    private var gridReadable = false
+    private var codeSeenAtMs = 0L
+    private var codeReadAtMs = 0L
     private var framesRead = 0
     private var startedAtMs = System.currentTimeMillis()
 
@@ -183,14 +183,14 @@ class ReceiveActivity : AppCompatActivity() {
             .build()
             .apply { surfaceProvider = previewView.surfaceProvider }
 
-        // The default analysis size (640x480) is too coarse for a 16x16 grid.
+        // The default analysis size (640x480) is too coarse for the larger QR codes.
         val analysis = ImageAnalysis.Builder()
             .setResolutionSelector(
                 ResolutionSelector.Builder()
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                     .setResolutionStrategy(
                         ResolutionStrategy(
-                            Size(1280, 720),
+                            Size(1920, 1080),
                             ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                         )
                     )
@@ -218,7 +218,7 @@ class ReceiveActivity : AppCompatActivity() {
         reduceExposure()
     }
 
-    /** A lit screen easily blooms; about one stop less keeps the cells separate. */
+    /** A lit screen easily blooms; about one stop less keeps the modules separate. */
     private fun reduceExposure() {
         val camera = camera ?: return
         val state = camera.cameraInfo.exposureState
@@ -232,12 +232,9 @@ class ReceiveActivity : AppCompatActivity() {
     private fun onFrame(proxy: ImageProxy) {
         try {
             if (assembler.data != null) return
-            val frame = extractor.extract(proxy) ?: return
-            val found = decoder.decode(frame.luma, frame.width, frame.height)
-            found?.frame?.let { assembler.add(it) }
-            val width = frame.width
-            val height = frame.height
-            runOnUiThread { onDetection(found, width, height) }
+            val found = reader.decode(proxy)
+            found?.frame?.let { if (assembler.add(it)) progress.update(assembler) }
+            runOnUiThread { onDetection(found) }
         } catch (e: Exception) {
             // A dropped or malformed frame must never kill the analysis stream.
             Log.w(TAG, "Frame skipped", e)
@@ -246,14 +243,16 @@ class ReceiveActivity : AppCompatActivity() {
         }
     }
 
-    private fun onDetection(found: GridDecoder.Detection?, width: Int, height: Int) {
+    private fun onDetection(found: QrReader.Detection?) {
         val now = System.currentTimeMillis()
         if (found != null) {
-            gridSeenAtMs = now
-            gridReadable = found.frame != null
-            if (gridReadable) framesRead++
-            overlay.show(toViewCorners(found.corners, width, height), gridReadable)
-        } else if (now - gridSeenAtMs > OVERLAY_HOLD_MS) {
+            codeSeenAtMs = now
+            if (found.frame != null) {
+                codeReadAtMs = now
+                framesRead++
+            }
+            overlay.show(toViewCorners(found.corners, found.width, found.height), found.frame != null)
+        } else if (now - codeSeenAtMs > OVERLAY_HOLD_MS) {
             overlay.show(null, false)
         }
         updateUi()
@@ -264,36 +263,57 @@ class ReceiveActivity : AppCompatActivity() {
         statusPanel.visibility = if (message == null) View.VISIBLE else View.GONE
         resultPanel.visibility = if (message == null) View.GONE else View.VISIBLE
         if (message != null) {
-            if (content == null) showResult(FrameCodec.unpack(message))
+            if (content == null) showResult(message)
             overlay.show(null, false)
             return
         }
 
         val now = System.currentTimeMillis()
         val total = assembler.total
-        val gridVisible = now - gridSeenAtMs <= OVERLAY_HOLD_MS
+        val percent = if (total == 0) 0 else assembler.received * 100 / total
+        // A code that changed mid-capture is normal; only report a lasting problem.
+        val unreadable = now - codeSeenAtMs <= OVERLAY_HOLD_MS && now - codeReadAtMs > UNREADABLE_MS
         statusText.text = when {
-            gridVisible && !gridReadable -> getString(R.string.receive_status_unreadable)
-            total > 0 -> getString(R.string.receive_status_receiving, assembler.received, total)
+            unreadable -> getString(R.string.receive_status_unreadable)
+            total > 0 -> getString(R.string.receive_status_receiving, percent)
             else -> getString(R.string.receive_status_waiting)
         }
-        progressBar.progress = if (total == 0) 0 else assembler.received * 100 / total
-        metaText.text = if (framesRead == 0 && !gridVisible && now - startedAtMs > NO_SIGNAL_HINT_MS) {
-            getString(R.string.receive_no_signal_hint)
-        } else {
-            getString(R.string.receive_frames, framesRead)
+        progressBar.progress = percent
+        val rate = progress.rate
+        metaText.text = when {
+            total > 0 && rate > 0f -> {
+                val left = (total - assembler.received) * assembler.blockSize / rate
+                getString(R.string.receive_speed, rate / 1024f, left.toInt() + 1)
+            }
+            framesRead == 0 && now - codeSeenAtMs > OVERLAY_HOLD_MS &&
+                now - startedAtMs > NO_SIGNAL_HINT_MS -> getString(R.string.receive_no_signal_hint)
+            else -> getString(R.string.receive_frames, framesRead)
         }
     }
 
-    private fun showResult(result: FrameCodec.Content) {
-        content = result
-        val name = result.name
-        receivedText.text = if (name == null) {
-            String(result.data, Charsets.UTF_8)
-        } else {
-            getString(R.string.receive_file_summary, name, result.data.size)
+    private fun showResult(message: ByteArray) {
+        val result = try {
+            FrameCodec.unpack(message)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Damaged message", e)
+            null
         }
-        val textVisibility = if (name == null) View.VISIBLE else View.GONE
+        // Kept even when damaged, so the panel is filled in only once.
+        content = result ?: FrameCodec.Content(null, ByteArray(0))
+
+        val name = result?.name
+        receivedText.text = when {
+            result == null -> getString(R.string.receive_damaged)
+            name == null -> String(result.data, Charsets.UTF_8)
+            else -> getString(R.string.receive_file_summary, name, result.data.size)
+        }
+        val kilobytes = message.size / 1024f
+        findViewById<TextView>(R.id.resultLabel).text = if (progress.seconds > 0f) {
+            getString(R.string.receive_result_timing, kilobytes, progress.seconds, kilobytes / progress.seconds)
+        } else {
+            getString(R.string.receive_result_label)
+        }
+        val textVisibility = if (result != null && name == null) View.VISIBLE else View.GONE
         findViewById<View>(R.id.btnCopy).visibility = textVisibility
         findViewById<View>(R.id.btnShare).visibility = textVisibility
         findViewById<View>(R.id.btnSave).visibility = if (name == null) View.GONE else View.VISIBLE
@@ -315,6 +335,7 @@ class ReceiveActivity : AppCompatActivity() {
     private fun restartScan() {
         content = null
         assembler.reset()
+        progress.reset()
         framesRead = 0
         startedAtMs = System.currentTimeMillis()
         overlay.show(null, false)
@@ -380,6 +401,7 @@ class ReceiveActivity : AppCompatActivity() {
     private companion object {
         const val TAG = "ReceiveActivity"
         const val OVERLAY_HOLD_MS = 500L
+        const val UNREADABLE_MS = 1000L
         const val NO_SIGNAL_HINT_MS = 5000L
     }
 }

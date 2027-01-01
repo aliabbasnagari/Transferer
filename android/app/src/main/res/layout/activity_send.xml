@@ -114,15 +114,15 @@
                 android:text="@string/send_pick_file" />
 
             <TextView
-                android:id="@+id/gridLabel"
+                android:id="@+id/sizeLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:text="@string/send_grid_label"
+                android:text="@string/send_size_label"
                 android:textAppearance="@style/TextAppearance.Transfr.Section" />
 
             <com.google.android.material.chip.ChipGroup
-                android:id="@+id/gridGroup"
+                android:id="@+id/sizeGroup"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
@@ -130,19 +130,26 @@
                 app:singleSelection="true">
 
                 <com.google.android.material.chip.Chip
-                    android:id="@+id/chipStandard"
+                    android:id="@+id/chipSmall"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/send_size_small" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipMedium"
                     style="@style/Widget.Material3.Chip.Filter"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:checked="true"
-                    android:text="@string/send_grid_standard" />
+                    android:text="@string/send_size_medium" />
 
                 <com.google.android.material.chip.Chip
-                    android:id="@+id/chipDense"
+                    android:id="@+id/chipLarge"
                     style="@style/Widget.Material3.Chip.Filter"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/send_grid_dense" />
+                    android:text="@string/send_size_large" />
             </com.google.android.material.chip.ChipGroup>
 
             <TextView
@@ -198,13 +205,15 @@
                 app:trackTint="@color/primary_dim" />
 
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/qrCard"
                 style="@style/Widget.Transfrer.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp">
+                android:layout_marginTop="18dp"
+                android:visibility="gone">
 
-                <com.alinagari.transfrer_android.BitGridView
-                    android:id="@+id/bitGridView"
+                <com.alinagari.transfrer_android.QrView
+                    android:id="@+id/qrView"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content" />
             </com.google.android.material.card.MaterialCardView>

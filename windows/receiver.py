@@ -10,13 +10,18 @@ import cv2
 import numpy as np
 
 from core import vision
+from core.progress import Progress
 from core.protocol import Assembler, unpack
 
 OUTPUT = Path(__file__).parent / "received"
 
 
 def deliver(message: bytes) -> None:
-    name, data = unpack(message)
+    try:
+        name, data = unpack(message)
+    except ValueError as error:
+        print(f"{error}. Press r and send it again.")
+        return
     if name is None:
         print(data.decode("utf-8", errors="replace"))
         return
@@ -34,10 +39,13 @@ def main(camera_index: int = 0) -> None:
     camera = cv2.VideoCapture(camera_index, backend)
     if not camera.isOpened():
         sys.exit(f"Cannot open camera {camera_index}")
+    # Without MJPG many webcams manage only about 10 frames a second at 720p.
+    camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    camera.set(cv2.CAP_PROP_FPS, 30)
 
-    assembler = Assembler()
+    assembler, progress = Assembler(), Progress()
     printed = False
     try:
         while True:
@@ -47,16 +55,18 @@ def main(camera_index: int = 0) -> None:
             found = vision.decode(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
             if found:
                 cv2.polylines(image, [found.corners.astype(np.int32)], True, (0, 255, 0), 3)
-                if found.frame:
-                    assembler.add(found.frame)
+                if found.frame and assembler.add(found.frame):
+                    progress.update(assembler)
 
             if assembler.complete:
-                status = "Transfer complete"
+                status = "Done: " + progress.summary(assembler)
                 if not printed:
+                    print(progress.summary(assembler))
                     deliver(assembler.data)
                     printed = True
             elif assembler.total:
-                status = f"Receiving {assembler.received}/{assembler.total}"
+                # OpenCV's font has no bullet character.
+                status = progress.describe(assembler).replace("•", "|")
             else:
                 status = "Waiting for signal"
             cv2.putText(image, status, (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
@@ -67,6 +77,7 @@ def main(camera_index: int = 0) -> None:
                 break
             if key == ord("r"):
                 assembler.reset()
+                progress.reset()
                 printed = False
     finally:
         camera.release()

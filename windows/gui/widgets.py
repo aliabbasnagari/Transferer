@@ -12,31 +12,36 @@ import numpy as np
 from core import vision
 
 
-class BitGridWidget(QWidget):
-    """Shows one protocol frame as a bit grid with its black border."""
+class QrWidget(QWidget):
+    """Shows one protocol frame as a QR code."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.frame: Optional[bytes] = None
-        self.setMinimumSize(300, 300)
+        self._pixels = b""
+        self._image: Optional[QImage] = None
+        self.setMinimumSize(420, 420)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def set_frame(self, frame: Optional[bytes]):
-        self.frame = frame
+        self._image = None
+        if frame is not None:
+            picture = vision.render(frame)
+            side = picture.shape[0]
+            self._pixels = picture.tobytes()  # the QImage does not copy them
+            self._image = QImage(self._pixels, side, side, side, QImage.Format_Grayscale8)
         self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        # White surround: the camera needs contrast around the black border.
         painter.fillRect(self.rect(), QColor("#ffffff"))
-
-        picture = vision.render(self.frame, cell=1)
-        cells = picture.shape[0]
-        image = QImage(picture.tobytes(), cells, cells, cells, QImage.Format_Grayscale8)
-        side = (min(self.width(), self.height()) // cells) * cells
-        painter.drawImage(
-            QRect((self.width() - side) // 2, (self.height() - side) // 2, side, side), image
-        )
+        if self._image is not None:
+            # A whole number of screen pixels per module keeps the edges sharp.
+            cells = self._image.width()
+            side = max(1, min(self.width(), self.height()) // cells) * cells
+            painter.drawImage(
+                QRect((self.width() - side) // 2, (self.height() - side) // 2, side, side),
+                self._image,
+            )
         painter.end()
 
 

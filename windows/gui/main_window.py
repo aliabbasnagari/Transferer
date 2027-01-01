@@ -49,7 +49,7 @@ class MainWindow(QMainWindow):
         app_title.setStyleSheet("color: #58a6ff; letter-spacing: 1px;")
         header_layout.addWidget(app_title)
 
-        app_subtitle = QLabel("Optical bit-by-bit data transfer via camera and screen")
+        app_subtitle = QLabel("Optical data transfer via camera and screen")
         app_subtitle.setStyleSheet("color: #8b949e; font-size: 12px;")
         header_layout.addWidget(app_subtitle)
 
